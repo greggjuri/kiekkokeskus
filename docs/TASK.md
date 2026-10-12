@@ -6,10 +6,10 @@ unplanned spec is `11`.** Bump it whenever an unplanned spec is created (ADR-029
 ## Current: Phase 3 → Phase 4
 
 ### In Progress
-*(none)*
+- [ ] `init-09-history` (Phase 4) — PRP: `prps/prp-09-history.md`
 
 ### Up Next
-- [ ] `init-09-history` (Phase 4)
+*(none)*
 
 ---
 
