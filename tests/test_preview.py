@@ -1,10 +1,16 @@
-"""Preview-server unit tests. The server itself isn't started; we test the pure helpers that
-decide what to serve. ADR-003 holds: no network calls."""
+"""Preview-server unit tests. Pure helpers and a short-lived server on 127.0.0.1 for
+Cache-Control coverage. ADR-003 holds: no external network calls."""
 
 from __future__ import annotations
 
+import argparse
+import contextlib
 import json
 import pathlib
+import socketserver
+import threading
+import urllib.request
+from collections.abc import Iterator
 
 import preview
 import pytest
@@ -104,3 +110,42 @@ def test_parse_args_break_choices():
 def test_parse_args_data_override(tmp_path: pathlib.Path):
     args = preview._parse_args(["--data", str(tmp_path)])
     assert args.data == tmp_path
+
+
+# --- live server: Cache-Control: no-store on every response ---
+
+
+@contextlib.contextmanager
+def _running_server(data_dir: pathlib.Path) -> Iterator[int]:
+    args = argparse.Namespace(port=0, data=data_dir, fresh=False, break_=None)
+    handler_cls = preview._make_handler(args)
+    httpd = socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler_cls)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield port
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=2)
+
+
+def _get_headers(port: int, path: str) -> list[tuple[str, str]]:
+    url = f"http://127.0.0.1:{port}{path}"
+    with urllib.request.urlopen(url, timeout=5) as resp:
+        return list(resp.headers.items())
+
+
+def test_live_static_file_sends_single_no_store_header():
+    with _running_server(REPO / "tests" / "golden") as port:
+        headers = _get_headers(port, "/kiekkokeskus/kk.css")
+    cache_control = [v for (k, v) in headers if k.lower() == "cache-control"]
+    assert cache_control == ["no-store"]
+
+
+def test_live_data_path_sends_single_no_store_header():
+    with _running_server(REPO / "tests" / "golden") as port:
+        headers = _get_headers(port, "/data/kiekkokeskus/bolts.json")
+    cache_control = [v for (k, v) in headers if k.lower() == "cache-control"]
+    assert cache_control == ["no-store"]

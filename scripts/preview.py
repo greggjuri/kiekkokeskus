@@ -94,6 +94,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         # Quiet: one line per request to stderr, no HTML.
         sys.stderr.write(f"preview: {self.address_string()} - {format % args}\n")
 
+    def end_headers(self) -> None:
+        # Local dev only: Chrome otherwise caches ES modules indefinitely (Last-Modified
+        # heuristic), so an edited page.js stays stale until the URL changes. Production
+        # headers (ADR-022, ADR-039) are set at deploy time and are unaffected.
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
     def do_GET(self) -> None:  # noqa: N802
         data_path = resolve_data_path(self.data_dir, self.path.split("?", 1)[0])
         if data_path is not None:
@@ -109,7 +116,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         body = transform(data_path.name, raw, fresh=self.fresh, break_=self.break_)
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Cache-Control", "public, max-age=300")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
