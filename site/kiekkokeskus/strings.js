@@ -92,6 +92,15 @@ export const STRINGS = {
     "byTeam.title": "By team",
     "byTeam.players.one": "{n} player",
     "byTeam.players.other": "{n} players",
+    // Pace chart (init-09 ADR-043)
+    "pace.title": "Points pace",
+    "pace.projection": "82-game pace: {n} points",
+    "pace.early": "Pace appears after five games.",
+    "pace.empty": "The chart fills in as the season goes.",
+    "pace.unavailable": "Pace chart unavailable.",
+    "pace.tblLabel": "Tampa Bay",
+    "pace.cutLabel": "Playoff line ({team})",
+    "pace.summary": "Tampa Bay: {pts} after {games}. Playoff line: {cutPts}.",
   },
   fi: {
     "nav.crumb": "jurigregg.com / kiekkokeskus",
@@ -180,6 +189,15 @@ export const STRINGS = {
     "byTeam.title": "Joukkueittain",
     "byTeam.players.one": "{n} pelaaja",
     "byTeam.players.other": "{n} pelaajaa",
+    // Pace chart (init-09 ADR-043)
+    "pace.title": "Pistetahti",
+    "pace.projection": "82 ottelun tahti: {n} pistettä",
+    "pace.early": "Tahti näytetään viiden ottelun jälkeen.",
+    "pace.empty": "Kaavio täyttyy kauden edetessä.",
+    "pace.unavailable": "Pistetahtikaavio ei ole saatavilla.",
+    "pace.tblLabel": "Tampa Bay",
+    "pace.cutLabel": "Pudotuspeliviiva ({team})",
+    "pace.summary": "Tampa Bay: {pts}, {games}. Pudotuspeliviiva: {cutPts}.",
   },
 };
 

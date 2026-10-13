@@ -304,3 +304,117 @@ test("no `{` or `}` placeholder leaks in any rendered view string (both langs)",
     }
   }
 });
+
+
+// --- init-09 paceView tests (ADR-042 states + ADR-043 pace math) -----------
+
+import { paceView } from "./view.js";
+
+function mkSeries(points, { season = "20262027", schemaVersion = 1 } = {}) {
+  return {
+    schemaVersion,
+    generatedAt: "2026-10-12T14:00:00Z",
+    season,
+    team: "TBL",
+    points,
+  };
+}
+
+function mkPoints(n, { startPts = 0, startCutPts = 0 } = {}) {
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const d = new Date(Date.UTC(2026, 9, 1 + i)).toISOString().slice(0, 10);
+    out.push({
+      date: d,
+      gp: i + 1,
+      pts: startPts + i,
+      cutTeam: "WSH",
+      cutGp: i + 1,
+      cutPts: startCutPts + i,
+    });
+  }
+  return out;
+}
+
+test("paceView: series undefined → loading", () => {
+  const v = paceView(GOLDEN, undefined, "en");
+  assert.equal(v.state, "loading");
+  assert.equal(v.loadingText, "Loading…");
+});
+
+test("paceView: series null → unavailable", () => {
+  const v = paceView(GOLDEN, null, "en");
+  assert.equal(v.state, "unavailable");
+  assert.equal(v.message, "Pace chart unavailable.");
+});
+
+test("paceView: schemaVersion mismatch → unavailable", () => {
+  const bad = mkSeries(mkPoints(5), { schemaVersion: 2 });
+  const v = paceView(GOLDEN, bad, "en");
+  assert.equal(v.state, "unavailable");
+});
+
+test("paceView: fewer than 2 points → empty (projection still shows)", () => {
+  const v = paceView(GOLDEN, mkSeries(mkPoints(1)), "en");
+  assert.equal(v.state, "empty");
+  assert.ok(v.projection, "projection line present even in empty state");
+});
+
+test("paceView: gp < 5 → pace.early regardless of series state", () => {
+  // GOLDEN.standing.gp is 4 in init-07's bolts.json golden fixture.
+  const data = { ...GOLDEN, standing: { ...GOLDEN.standing, gp: 4, pts: 6 } };
+  const v = paceView(data, mkSeries(mkPoints(5)), "en");
+  assert.equal(v.projection, "Pace appears after five games.");
+});
+
+test("paceView: gp >= 5 → 82-game pace projection (8/5*82 = 131)", () => {
+  const data = { ...GOLDEN, standing: { ...GOLDEN.standing, gp: 5, pts: 8 } };
+  const v = paceView(data, mkSeries(mkPoints(5)), "en");
+  assert.equal(v.projection, "82-game pace: 131 points");
+});
+
+test("paceView: FI projection localized", () => {
+  const data = { ...GOLDEN, standing: { ...GOLDEN.standing, gp: 5, pts: 8 } };
+  const v = paceView(data, mkSeries(mkPoints(5)), "fi");
+  assert.equal(v.projection, "82 ottelun tahti: 131 pistettä");
+});
+
+test("paceView: ok state returns points + localized strings", () => {
+  const data = { ...GOLDEN, standing: { ...GOLDEN.standing, gp: 5, pts: 8 } };
+  const v = paceView(data, mkSeries(mkPoints(11)), "en");
+  assert.equal(v.state, "ok");
+  assert.equal(v.points.length, 11);
+  assert.equal(v.strings.tblLabel, "Tampa Bay");
+  assert.ok(v.strings.cutLabel.includes("WSH"));
+  assert.ok(v.strings.summary.includes("Tampa Bay"));
+});
+
+test("paceView: null cutTeam on tail → cutLabel falls back to the last non-null", () => {
+  const points = mkPoints(5);
+  points[points.length - 1] = { ...points[points.length - 1], cutTeam: null, cutPts: null };
+  const data = { ...GOLDEN, standing: { ...GOLDEN.standing, gp: 5, pts: 8 } };
+  const v = paceView(data, mkSeries(points), "en");
+  assert.equal(v.state, "ok");
+  assert.ok(v.strings.cutLabel.includes("WSH"), v.strings.cutLabel);
+});
+
+test("paceView: no placeholder leaks in any state", () => {
+  const samples = [
+    paceView(GOLDEN, undefined, "en"),
+    paceView(GOLDEN, undefined, "fi"),
+    paceView(GOLDEN, null, "en"),
+    paceView(GOLDEN, null, "fi"),
+    paceView(GOLDEN, mkSeries(mkPoints(1)), "en"),
+    paceView(GOLDEN, mkSeries(mkPoints(1)), "fi"),
+    paceView({ ...GOLDEN, standing: { ...GOLDEN.standing, gp: 6, pts: 10 } },
+             mkSeries(mkPoints(6)), "en"),
+    paceView({ ...GOLDEN, standing: { ...GOLDEN.standing, gp: 6, pts: 10 } },
+             mkSeries(mkPoints(6)), "fi"),
+  ];
+  for (const v of samples) {
+    for (const s of flatten(v)) {
+      assert.ok(!s.includes("{"), `'${s}' leaks a placeholder`);
+      assert.ok(!s.includes("}"), `'${s}' leaks a placeholder`);
+    }
+  }
+});

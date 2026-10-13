@@ -1,11 +1,15 @@
 // /bolts page entry. Thin DOM glue: mounts the shared page controller with a renderSections
-// that plants boltsView strings into the HTML slots.
+// that plants boltsView strings into the HTML slots. Pace card (ADR-042) is lazy-fetched
+// after mountPage resolves — the series lives in a module-level closure here, NOT on the
+// controller's data cache (which the controller doesn't expose a setter for).
 
 import { SKATER_COLUMNS, GOALIE_COLUMNS } from "/kiekkokeskus/columns.js";
 import { t } from "/kiekkokeskus/i18n.js";
 import { season } from "/kiekkokeskus/format.js";
 import { mountPage } from "/kiekkokeskus/page.js";
-import { boltsView } from "./view.js";
+import { paceGeometry, renderPaceChart } from "/kiekkokeskus/chart.js";
+import { boltsView, paceView } from "./view.js";
+import { loadSeriesOnce } from "./series.js";
 
 const columns = SKATER_COLUMNS.filter((c) => c.key !== "team");
 const goalieColumns = GOALIE_COLUMNS.filter((c) => c.key !== "team");
@@ -28,7 +32,15 @@ const slots = {
   lastGameTitle: section.querySelector('[data-slot="lastGame-title"]'),
   nextGamesTitle: section.querySelector('[data-slot="nextGames-title"]'),
   specialTitle: section.querySelector('[data-slot="special-title"]'),
+  paceTitle: section.querySelector('[data-slot="pace-title"]'),
+  paceProjection: section.querySelector('[data-slot="pace-projection"]'),
+  paceChart: section.querySelector('[data-slot="pace-chart"]'),
+  paceNote: section.querySelector('[data-slot="pace-note"]'),
 };
+
+// Module-level closure for the lazy-loaded series. undefined = loading; null = unavailable;
+// {schemaVersion:1,...} = loaded. mountPage's renderSections reads this each time it runs.
+let series;
 
 function placeholderTile(label) {
   const el = document.createElement("article");
@@ -126,7 +138,31 @@ function renderSpecial(root, special) {
   }
 }
 
-mountPage({
+function renderPaceSection({ data, seriesValue, lang, slots }) {
+  const v = paceView(data, seriesValue, lang);
+  slots.paceTitle.textContent = v.title;
+  slots.paceProjection.textContent = v.projection;
+  slots.paceChart.innerHTML = "";
+  slots.paceNote.hidden = true;
+
+  if (v.state === "loading") {
+    slots.paceNote.textContent = v.loadingText;
+    slots.paceNote.hidden = false;
+    return;
+  }
+  if (v.state === "unavailable" || v.state === "empty") {
+    slots.paceNote.textContent = v.message;
+    slots.paceNote.hidden = false;
+    return;
+  }
+  // ok — draw the chart. Width is a layout approximation; the SVG scales with viewBox.
+  const width = slots.paceChart.clientWidth || 600;
+  const height = slots.paceChart.clientHeight || 240;
+  const geometry = paceGeometry(v.points, { width, height, lang });
+  renderPaceChart(slots.paceChart, { geometry, lang, strings: v.strings });
+}
+
+const controller = await mountPage({
   dataPath: "/data/kiekkokeskus/bolts.json",
   expectedSchemaVersion: 1,
   columns,
@@ -170,5 +206,24 @@ mountPage({
       renderNextGames(slots.nextGames, [], lang);
       slots.special.innerHTML = "–";
     }
+
+    // Pace card: `series` is the module-level closure above. Each render reads the current
+    // value, which starts undefined (loading) and transitions to a dict / null exactly once.
+    renderPaceSection({ data, seriesValue: series, lang, slots });
   },
 });
+
+// After the main render has resolved, kick off the lazy series fetch. We let the main.js
+// closure hold the result and re-render the pace card directly — no dispatch, no extra
+// bolts.json fetch (ADR-030 fetch-once contract).
+(async () => {
+  const data = controller.getData();
+  if (!data || typeof data.season !== "string") {
+    series = null;
+    renderPaceSection({ data, seriesValue: null, lang: controller.getState().lang, slots });
+    return;
+  }
+  const result = await loadSeriesOnce(fetch, data.season);
+  series = result.ok ? result.data : null;
+  renderPaceSection({ data, seriesValue: series, lang: controller.getState().lang, slots });
+})();

@@ -155,3 +155,72 @@ export function boltsView(data, lang) {
     },
   };
 }
+
+// Pace card (ADR-042 series + ADR-043 chart). Pure view model.
+//
+// States:
+//   'loading'     — series === undefined (fetch hasn't resolved yet)
+//   'unavailable' — series === null (loadSeriesOnce failed, or wrong schema)
+//   'empty'       — series.points.length < 2
+//   'ok'          — enough points to draw
+//
+// The projection text is independent of the chart: computed from bolts.standing, so it
+// shows "pace.early" below 5 GP and the 82-game projection otherwise, regardless of
+// whether the series is loading / empty / ok.
+export function paceView(data, series, lang) {
+  const title = t("pace.title", null, lang);
+
+  const s = data?.standing;
+  let projection = t("pace.early", null, lang);
+  if (s && typeof s.gp === "number" && typeof s.pts === "number" && s.gp >= 5) {
+    const n = Math.round((s.pts / s.gp) * 82);
+    projection = t("pace.projection", { n }, lang);
+  }
+
+  if (series === undefined) {
+    return { title, projection, state: "loading", loadingText: t("table.loading", null, lang) };
+  }
+  if (series === null || series?.schemaVersion !== 1) {
+    return { title, projection, state: "unavailable", message: t("pace.unavailable", null, lang) };
+  }
+  const points = Array.isArray(series.points) ? series.points : [];
+  if (points.length < 2) {
+    return { title, projection, state: "empty", message: t("pace.empty", null, lang) };
+  }
+
+  // 'ok' — build labels + aria summary from the series tail.
+  const last = points[points.length - 1];
+  let lastCutIdx = -1;
+  for (let i = points.length - 1; i >= 0; i--) {
+    if (points[i].cutPts != null) {
+      lastCutIdx = i;
+      break;
+    }
+  }
+  const cutTeam = lastCutIdx >= 0 ? points[lastCutIdx].cutTeam : null;
+  const cutPts = lastCutIdx >= 0 ? points[lastCutIdx].cutPts : null;
+
+  const tblLabel = t("pace.tblLabel", null, lang);
+  const cutLabel =
+    cutTeam != null
+      ? t("pace.cutLabel", { team: cutTeam }, lang)
+      : t("pace.cutLabel", { team: "—" }, lang);
+
+  const summary = t(
+    "pace.summary",
+    {
+      pts: tp("unit.pts", last.pts ?? 0, lang),
+      games: tp("lastNight.games", last.gp ?? 0, lang),
+      cutPts: tp("unit.pts", cutPts ?? 0, lang),
+    },
+    lang,
+  );
+
+  return {
+    title,
+    projection,
+    state: "ok",
+    points,
+    strings: { tblLabel, cutLabel, summary },
+  };
+}
