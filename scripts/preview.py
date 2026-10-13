@@ -5,9 +5,10 @@ Serves `site/` at `/` on `127.0.0.1:8006`. Maps `/data/kiekkokeskus/{bolts,leijo
 
 Flags:
   --port N      bind port (default 8006)
-  --data DIR    directory holding bolts.json / leijonat.json (default: tests/golden)
+  --data DIR    directory holding bolts.json / leijonat.json and history/{season}/series.json
+                (default: tests/golden)
   --fresh       rewrite generatedAt to now before serving (so stale banner can be seen off)
-  --break NAME  swap schemaVersion to 999 for bolts|leijonat (error-banner demo)
+  --break NAME  swap schemaVersion to 999 for bolts|leijonat|series (error-banner demo)
 
 Never writes to disk, never calls AWS or the NHL. ADR-003 (same-origin only).
 """
@@ -35,6 +36,11 @@ mimetypes.add_type("text/css", ".css")
 
 DATA_PREFIX = "/data/kiekkokeskus/"
 KNOWN_FILES = ("bolts.json", "leijonat.json")
+HISTORY_PREFIX = "/data/kiekkokeskus/history/"
+# A season is a two-year string like "20262027" — digits only, no path traversal.
+import re as _re  # noqa: E402
+
+_SEASON_RE = _re.compile(r"^\d{8}$")
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -49,7 +55,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--break",
         dest="break_",
-        choices=("bolts", "leijonat"),
+        choices=("bolts", "leijonat", "series"),
         default=None,
         help="serve schemaVersion: 999 for the named file (demo error banner)",
     )
@@ -59,20 +65,42 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def transform(
     name: str, raw: bytes, *, fresh: bool, break_: str | None, now_iso: str | None = None
 ) -> bytes:
-    """Apply --fresh / --break to a golden file's bytes. Pure; used in tests."""
-    if not fresh and break_ != name.removesuffix(".json"):
+    """Apply --fresh / --break to a golden file's bytes. Pure; used in tests.
+
+    `name` is the terminal filename (bolts.json, leijonat.json, series.json). `break_` is
+    the short name (bolts|leijonat|series). --fresh only applies to files that carry a
+    `generatedAt` field (series.json does; the rest do too).
+    """
+    short = name.removesuffix(".json")
+    if not fresh and break_ != short:
         return raw
     payload: dict[str, Any] = json.loads(raw)
     if fresh:
         iso = now_iso or _dt.datetime.now(tz=_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         payload["generatedAt"] = iso
-    if break_ == name.removesuffix(".json"):
+    if break_ == short:
         payload["schemaVersion"] = 999
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
 
 def resolve_data_path(data_dir: pathlib.Path, request_path: str) -> pathlib.Path | None:
-    """Return a path inside data_dir for a /data/kiekkokeskus/<file> request, else None."""
+    """Return a path inside data_dir for a /data/kiekkokeskus/… request, else None.
+
+    Two shapes supported:
+      /data/kiekkokeskus/{bolts,leijonat}.json
+      /data/kiekkokeskus/history/{season}/series.json  (season = ^\\d{8}$)
+    """
+    if request_path.startswith(HISTORY_PREFIX):
+        rest = request_path[len(HISTORY_PREFIX) :]
+        parts = rest.split("/")
+        if len(parts) != 2:
+            return None
+        season, name = parts
+        if not _SEASON_RE.match(season):
+            return None
+        if name != "series.json":
+            return None
+        return data_dir / "history" / season / name
     if not request_path.startswith(DATA_PREFIX):
         return None
     name = request_path[len(DATA_PREFIX) :]
