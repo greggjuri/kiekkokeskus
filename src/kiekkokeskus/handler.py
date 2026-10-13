@@ -18,7 +18,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from kiekkokeskus import __version__, build_phase, nhl
+from kiekkokeskus import __version__, build_phase, history, nhl
 from kiekkokeskus.archive import (
     Manifest,
     PutObject,
@@ -64,6 +64,13 @@ def _default_put() -> PutObject:
         client.put_object(**kwargs)
 
     return put
+
+
+def _default_s3() -> Any:
+    """Default boto3 S3 client for the series phase. Tests inject a Stubber-backed fake."""
+    import boto3
+
+    return boto3.client("s3")
 
 
 def _now_default() -> datetime:
@@ -166,6 +173,7 @@ def handler(
     put: PutObject | None = None,
     now: Callable[[], datetime] | None = None,
     fetch_fn: Callable[..., Any] | None = None,
+    s3: Any | None = None,
 ) -> dict[str, Any]:
     """Writes raw/{runDate}/*, _manifest.json, and (on success) _health.json."""
     log.info(json.dumps({"event": "invoked", "payload": event}))
@@ -175,6 +183,7 @@ def handler(
     put = put or _default_put()
     now = now or _now_default
     fetch_fn = fetch_fn or nhl.fetch
+    s3 = s3 if s3 is not None else _default_s3()
     prefix = os.environ["PREFIX"]
     trigger = "schedule" if event.get("source") == "scheduled" else "manual"
 
@@ -445,6 +454,28 @@ def handler(
         # Any builder failure means no health file; alarm fires.
         names = ", ".join(sorted(errors))
         raise RuntimeError(f"builder(s) failed: {names}")
+
+    # Series phase (ADR-042). The whole phase lives in history.py so handler.py stays small.
+    # The `finally` block rewrites the manifest after this phase so gap-fetch rows (success
+    # or error) end up in the final _manifest.json — the ADR-032 audit trail.
+    try:
+        summary = history.run_series_phase(
+            s3=s3,
+            put=put,
+            bucket=os.environ["BUCKET"],
+            prefix=prefix,
+            run_date=run_date,
+            data_date=data_date,
+            season=season,
+            now_iso=iso_z(now()),
+            bodies=bodies,
+            outputs=outputs,
+            manifest=manifest,
+            fetch_fn=fetch_fn,
+        )
+        log.info(json.dumps({"event": "series", **summary}))
+    finally:
+        write_manifest(put=put, run_date=run_date, manifest=manifest, now_iso=iso_z(now()))
 
     key = _write_health(
         put=put,

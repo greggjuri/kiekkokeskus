@@ -8,7 +8,9 @@ import pathlib
 from datetime import UTC, datetime
 from typing import Any
 
+import boto3
 import pytest
+from botocore.stub import Stubber
 
 from kiekkokeskus import __version__
 from kiekkokeskus import handler as handler_mod
@@ -68,6 +70,25 @@ def _make_fetch(mapping: dict[str, bytes | Exception], default: bytes | None = N
     return fetch_fn
 
 
+def _s3_series_absent() -> tuple[Any, Stubber]:
+    """A stubbed S3 client that reports `history/.../series.json` absent (KeyCount: 0)."""
+    client = boto3.client("s3", region_name="us-east-1")
+    stubber = Stubber(client)
+    stubber.add_response(
+        "list_objects_v2",
+        {"KeyCount": 0, "Contents": []},
+        expected_params=None,  # match any list_objects_v2 call
+    )
+    return client, stubber
+
+
+# Minimal club-schedule stub where the series phase can find a first game date equal to the
+# test's data_date (so plan_gap returns [] — no extra gap fetches needed).
+_CLUB_SCHEDULE_STUB_2026_10_01 = json.dumps(
+    {"games": [{"gameType": 2, "gameDate": "2026-10-01"}]}
+).encode()
+
+
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BUCKET", "jurigregg-static-site")
@@ -120,8 +141,11 @@ def test_happy_path_writes_raw_manifest_and_health() -> None:
     box_body = _load_fixture("boxscore__2026020010__2026-10-03.json.gz")
     skaters_body = _load_fixture("skater-bios-FIN__20262027__p0__2026-10-03.json.gz")
     goalies_body = _load_fixture("goalie-bios-FIN__20262027__p0__2026-10-03.json.gz")
-    # Stand-ins for club-schedule and club-stats (not tested here, just need valid payloads)
+    # Stand-ins for club-stats (not tested here, just need valid payloads)
     stub = b'{"ok": true, "games": []}'
+    # Club-schedule stub needs a real reg-season game so the series phase can derive
+    # first_game_date == 2026-10-01 (equals data_date → plan_gap returns []).
+    cs_stub = _CLUB_SCHEDULE_STUB_2026_10_01
 
     put = FakePut()
     # 2026-10-01 schedule has 8 completed reg-season games; stub boxscores for all of them.
@@ -130,7 +154,7 @@ def test_happy_path_writes_raw_manifest_and_health() -> None:
         {
             "schedule/2026-10-01": sched_body,
             "standings/2026-10-01": st_body,
-            "club-schedule-season/TBL": stub,
+            "club-schedule-season/TBL": cs_stub,
             "club-stats/TBL/": stub,
             # Fan-out stub: catches club-stats/{team}/{season}/2 for every Finn team (init-05)
             "club-stats/": stub,
@@ -149,32 +173,42 @@ def test_happy_path_writes_raw_manifest_and_health() -> None:
         }
     )
 
-    result = handler(
-        {"date": "2026-10-01", "source": "scheduled"},
-        None,
-        put=put,
-        now=lambda: FIXED_NOW,
-        fetch_fn=fetch_fn,
-    )
+    s3, stubber = _s3_series_absent()
+    with stubber:
+        result = handler(
+            {"date": "2026-10-01", "source": "scheduled"},
+            None,
+            put=put,
+            now=lambda: FIXED_NOW,
+            fetch_fn=fetch_fn,
+            s3=s3,
+        )
     assert result["status"] == "ok"
 
-    # Every raw key under raw/{runDate}/ except bolts.json, leijonat.json, _health.json
+    # Every raw key under raw/{runDate}/ except bolts.json, leijonat.json, _health.json, +
+    # the ADR-042 series writes (series.json under history/{season}/ and the two snapshots
+    # under history/{dataDate}/).
     keys = [c[0] for c in put.calls]
     assert all(k.startswith("data/kiekkokeskus/") for k in keys)
     non_raw = [k for k in keys if not k.startswith("data/kiekkokeskus/raw/")]
-    assert sorted(non_raw) == sorted(
+    assert sorted(set(non_raw)) == sorted(
         [
             "data/kiekkokeskus/bolts.json",
             "data/kiekkokeskus/leijonat.json",
             "data/kiekkokeskus/_health.json",
+            "data/kiekkokeskus/history/20262027/series.json",
+            "data/kiekkokeskus/history/2026-10-01/bolts.json",
+            "data/kiekkokeskus/history/2026-10-01/leijonat.json",
         ]
     )
-    # Build outputs must land before _health.json
+    # Build outputs land before series + snapshots, which land before _health.json.
     bolts_i = keys.index("data/kiekkokeskus/bolts.json")
     leij_i = keys.index("data/kiekkokeskus/leijonat.json")
+    series_i = keys.index("data/kiekkokeskus/history/20262027/series.json")
     health_i = keys.index("data/kiekkokeskus/_health.json")
-    assert bolts_i < health_i
-    assert leij_i < health_i
+    assert bolts_i < series_i
+    assert leij_i < series_i
+    assert series_i < health_i
 
     # 2 (schedule+standings) + 2 (TBL club) + 8 (boxscores) + 2 (bios) + 4 (TBL stats REST)
     # + 4 (FIN stats REST) + 2 (FIN rookies) + 18 (club-stats fan-out, 18 non-TBL Finn teams) = 42
@@ -216,10 +250,12 @@ def test_happy_path_writes_raw_manifest_and_health() -> None:
     assert sched_call[4] == "gzip"
     assert gzip.decompress(sched_call[1]) == sched_body
 
-    # Manifest exists, written exactly once, on success
+    # Manifest written TWICE: main-phase write + ADR-032 overwrite after series phase so
+    # gap-fetch rows (there are none on this test, but the overwrite still runs) land in the
+    # audit trail. The final key is identical; check the last write.
     manifest_calls = [c for c in put.calls if c[0].endswith("_manifest.json")]
-    assert len(manifest_calls) == 1
-    manifest = json.loads(manifest_calls[0][1])
+    assert len(manifest_calls) == 2
+    manifest = json.loads(manifest_calls[-1][1])
     assert manifest["schemaVersion"] == 1
     assert manifest["season"] == "20262027"
     assert manifest["trigger"] == "schedule"
@@ -264,13 +300,14 @@ def test_season_fallback_via_standings_when_schedule_empty_for_data_date() -> No
     sched_body = json.dumps(sched_payload).encode()
     st_body = _load_fixture("standings__2026-10-01__2026-10-03.json.gz")
     stub = b'{"ok": true}'
+    cs_stub = _CLUB_SCHEDULE_STUB_2026_10_01
 
     put = FakePut()
     fetch_fn = _make_fetch(
         {
             "schedule/2026-10-01": sched_body,
             "standings/2026-10-01": st_body,
-            "club-schedule-season/TBL": stub,
+            "club-schedule-season/TBL": cs_stub,
             "club-stats/TBL": stub,
             "skater/bios": b'{"data":[],"total":0}',
             "goalie/bios": b'{"data":[],"total":0}',
@@ -281,9 +318,16 @@ def test_season_fallback_via_standings_when_schedule_empty_for_data_date() -> No
             "gameTypeId%3D2+and+nationalityCode%3D%22FIN%22": b'{"data":[],"total":0}',
         }
     )
-    result = handler(
-        {"date": "2026-10-01"}, None, put=put, now=lambda: FIXED_NOW, fetch_fn=fetch_fn
-    )
+    s3, stubber = _s3_series_absent()
+    with stubber:
+        result = handler(
+            {"date": "2026-10-01"},
+            None,
+            put=put,
+            now=lambda: FIXED_NOW,
+            fetch_fn=fetch_fn,
+            s3=s3,
+        )
     assert result["status"] == "ok"
 
     manifest = next(json.loads(c[1]) for c in put.calls if c[0].endswith("_manifest.json"))
@@ -511,3 +555,153 @@ def test_stats_rest_truncated_marks_manifest_error(monkeypatch: pytest.MonkeyPat
     keys = [c[0] for c in put.calls]
     assert "data/kiekkokeskus/bolts.json" not in keys
     assert "data/kiekkokeskus/_health.json" not in keys
+
+
+# --- init-09 (ADR-042) series phase ----------------------------------------
+
+
+def _happy_fetch_fn(sched_body: bytes, st_body: bytes, box_body: bytes) -> Any:
+    """Shared fetch stub used by the init-09 series-phase handler tests."""
+    stub = b'{"ok": true, "games": []}'
+    return _make_fetch(
+        {
+            "schedule/2026-10-01": sched_body,
+            "standings/2026-10-01": st_body,
+            "club-schedule-season/TBL": _CLUB_SCHEDULE_STUB_2026_10_01,
+            "club-stats/TBL/": stub,
+            "club-stats/": stub,
+            "gamecenter/2026020010/boxscore": box_body,
+            "gamecenter/": b'{"ok": true}',
+            "skater/bios": b'{"data":[],"total":0}',
+            "goalie/bios": b'{"data":[],"total":0}',
+            "skater/summary": b'{"data":[],"total":0}',
+            "skater/realtime": b'{"data":[],"total":0}',
+            "skater/faceoffpercentages": b'{"data":[],"total":0}',
+            "team/summary": b'{"data":[],"total":0}',
+            "gameTypeId%3D2+and+nationalityCode%3D%22FIN%22": b'{"data":[],"total":0}',
+        }
+    )
+
+
+def test_series_phase_list_access_denied_fails_run_and_rewrites_manifest() -> None:
+    """ADR-042: AccessDenied on list_objects_v2 raises; manifest still rewritten by `finally`."""
+    sched_body = _load_fixture("schedule__2026-10-01__2026-10-03.json.gz")
+    st_body = _load_fixture("standings__2026-10-01__2026-10-03.json.gz")
+    box_body = _load_fixture("boxscore__2026020010__2026-10-03.json.gz")
+    put = FakePut()
+    fetch_fn = _happy_fetch_fn(sched_body, st_body, box_body)
+
+    s3 = boto3.client("s3", region_name="us-east-1")
+    stubber = Stubber(s3)
+    stubber.add_client_error(
+        "list_objects_v2",
+        service_error_code="AccessDenied",
+        service_message="Access Denied",
+        http_status_code=403,
+    )
+    with stubber, pytest.raises(Exception) as excinfo:
+        handler(
+            {"date": "2026-10-01"},
+            None,
+            put=put,
+            now=lambda: FIXED_NOW,
+            fetch_fn=fetch_fn,
+            s3=s3,
+        )
+    assert "AccessDenied" in str(excinfo.value)
+
+    # Health NOT written (series raised before _write_health).
+    keys = [c[0] for c in put.calls]
+    assert "data/kiekkokeskus/_health.json" not in keys
+    # No series or snapshot writes.
+    assert "data/kiekkokeskus/history/20262027/series.json" not in keys
+    assert not any("history/2026-10-01/" in k for k in keys)
+    # Manifest STILL written twice (main phase + finally overwrite).
+    manifest_calls = [c for c in put.calls if c[0].endswith("_manifest.json")]
+    assert len(manifest_calls) == 2
+
+
+def test_series_phase_stored_merged_when_list_matches_exact_key() -> None:
+    """When series.json exists, read_series returns it and the series merges with today."""
+    sched_body = _load_fixture("schedule__2026-10-01__2026-10-03.json.gz")
+    st_body = _load_fixture("standings__2026-10-01__2026-10-03.json.gz")
+    box_body = _load_fixture("boxscore__2026020010__2026-10-03.json.gz")
+    put = FakePut()
+    fetch_fn = _happy_fetch_fn(sched_body, st_body, box_body)
+
+    # Pretend the stored series already has 2026-10-01 (an impossible scenario — stored last
+    # date equal to data_date — but it exercises the merge code path and the same-day
+    # idempotency rule: today's point replaces, length unchanged).
+    stored = {
+        "schemaVersion": 1,
+        "season": "20262027",
+        "team": "TBL",
+        "points": [
+            {"date": "2026-10-01", "gp": 0, "pts": 0, "cutTeam": "X", "cutGp": 9, "cutPts": 9}
+        ],
+    }
+    key = "data/kiekkokeskus/history/20262027/series.json"
+
+    class _BytesReader:
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+
+        def read(self) -> bytes:
+            return self._data
+
+    s3 = boto3.client("s3", region_name="us-east-1")
+    stubber = Stubber(s3)
+    stubber.add_response(
+        "list_objects_v2",
+        {"KeyCount": 1, "Contents": [{"Key": key}]},
+    )
+    stubber.add_response(
+        "get_object",
+        {"Body": _BytesReader(json.dumps(stored).encode())},
+    )
+    with stubber:
+        result = handler(
+            {"date": "2026-10-01"},
+            None,
+            put=put,
+            now=lambda: FIXED_NOW,
+            fetch_fn=fetch_fn,
+            s3=s3,
+        )
+    assert result["status"] == "ok"
+
+    series_write = next(c for c in put.calls if c[0] == key)
+    series_body = json.loads(series_write[1])
+    # Length unchanged (1 point); replaced with today's values.
+    assert len(series_body["points"]) == 1
+    assert series_body["points"][0]["cutTeam"] != "X"  # today's data wins
+
+
+def test_series_phase_prefix_hit_on_bak_treated_as_absent() -> None:
+    """A list hit on `.../series.json.bak` must NOT fetch via get_object (exact-key rule)."""
+    sched_body = _load_fixture("schedule__2026-10-01__2026-10-03.json.gz")
+    st_body = _load_fixture("standings__2026-10-01__2026-10-03.json.gz")
+    box_body = _load_fixture("boxscore__2026020010__2026-10-03.json.gz")
+    put = FakePut()
+    fetch_fn = _happy_fetch_fn(sched_body, st_body, box_body)
+
+    key = "data/kiekkokeskus/history/20262027/series.json"
+    s3 = boto3.client("s3", region_name="us-east-1")
+    stubber = Stubber(s3)
+    stubber.add_response(
+        "list_objects_v2",
+        {"KeyCount": 1, "Contents": [{"Key": f"{key}.bak"}]},
+    )
+    # No get_object stubbed — Stubber would raise if the handler called it.
+    with stubber:
+        result = handler(
+            {"date": "2026-10-01"},
+            None,
+            put=put,
+            now=lambda: FIXED_NOW,
+            fetch_fn=fetch_fn,
+            s3=s3,
+        )
+    assert result["status"] == "ok"
+    # Series.json still written — built from scratch.
+    assert any(c[0] == key for c in put.calls)
