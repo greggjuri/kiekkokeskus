@@ -174,6 +174,56 @@ Each row is at least one test. Add a row when DECISIONS-DATA gains an ADR.
 | 041 | 5 page | runnerUp null while TBL leads | synthetic defensive (no `runnerUp` field) | fallback render identical to above |
 | 041 | 5 page | Tampa not leading (byte-identity) | golden-shape input with `runnerUp: {team:'TBL',...}` | tile value `signed(-gap)`, sub `{leader} · {leaderPts} pts` — byte-identical to pre-init-10 |
 
+#### init-09 additions (ADR-042 season series, ADR-043 pace chart)
+
+| ADR | Layer | Gotcha | Input | Assert |
+|---|---|---|---|---|
+| 042 | 1 parser | wc2 populated day 1 of season | `standings__2026-10-01` fixture | `point_for_date` returns `cutTeam: 'TOR'`, `cutGp: 2`, `cutPts: 2` |
+| 042 | 1 parser | wc2 absent → nulls | hand variant `__no-wildcard2` | `cutTeam`/`cutGp`/`cutPts` all `None`; no exception |
+| 042 | 1 parser | TBL at wildcard 2 | synthetic | `cutTeam == 'TBL'` (honest single-line) |
+| 042 | 1 parser | TBL missing from standings | synthetic | `ValueError('TBL row missing')` |
+| 042 | 2 builder | plan_gap no stored | `stored_last_date=None, first=2026-10-01, data=2026-10-12` | 11 dates (`2026-10-01..2026-10-11`); `data_date` NOT in list |
+| 042 | 2 builder | plan_gap stored 3 behind | `stored_last=2026-10-08, data=2026-10-12` | `[10-09, 10-10, 10-11]`; 3 dates |
+| 042 | 2 builder | plan_gap same-day rerun | `stored_last=data_date` | `[]` |
+| 042 | 2 builder | plan_gap over 200 | synthetic | `SeriesGapTooLarge` |
+| 042 | 2 builder | read_series KeyCount == 0 | `Stubber` list `{KeyCount: 0}` | `None`; `get_object` NOT called |
+| 042 | 2 builder | read_series exact key match | `{KeyCount: 1, Contents: [{Key: key}]}` + get | parsed JSON returned |
+| 042 | 2 builder | read_series prefix hit on .bak | `{KeyCount: 1, Contents: [{Key: f"{key}.bak"}]}` | `None`; `get_object` NOT called |
+| 042 | 2 builder | read_series list AccessDenied | `Stubber` list raises `AccessDenied` | `ClientError` propagates |
+| 042 | 2 builder | read_series get AccessDenied | list ok then get raises `AccessDenied` | `ClientError` propagates |
+| 042 | 2 builder | build_series same-day replaces | stored last == data_date | length unchanged; today's values win |
+| 042 | 2 builder | build_series season mismatch | stored.season != current | stored discarded; new file content |
+| 042 | 2 builder | run_series_phase first run | KeyCount: 0 + fake fetch | 2 gap gz + series + 2 snapshot writes; manifest has gap rows |
+| 042 | 2 builder | run_series_phase gap failure | fake fetch raises | `RuntimeError`; manifest row carries error; no series/snapshot writes |
+| 042 | 3 handler | AccessDenied on list fails run, manifest still rewritten | Stubber `AccessDenied` on list | `ClientError`; no series; manifest written twice |
+| 042 | 3 handler | stored merged when list matches exact key | list `KeyCount: 1, Key == key` + get | stored.points[-1] replaced with today's values |
+| 042 | 3 handler | prefix hit on .bak treated as absent | list `KeyCount: 1, Key == {key}.bak` | no `get_object`; series built from scratch |
+| 042 | 4 infra | GetObject scope | synth stack | one `s3:GetObject` on `data/kiekkokeskus/history/*` |
+| 042 | 4 infra | ListBucket prefix condition | synth stack | one `s3:ListBucket` with `StringLike s3:prefix = data/kiekkokeskus/history/*` |
+| 042 | 6 smoke | series last point matches bolts.dataDate | live `jurigregg.com` | `GET /data/kiekkokeskus/history/{season}/series.json` 200 + schemaVersion 1 + last point date == bolts.dataDate |
+| 043 | 5 page | geometry empty input | `[]` or `null` | returns `null` |
+| 043 | 5 page | geometry endpoints | synthetic 12 points | tbl path starts at `plot.left`; end label at `plot.right` |
+| 043 | 5 page | y-step for small range (max 10) | synthetic | `yStep == 5`; 3 ticks (0, 5, 10) |
+| 043 | 5 page | y-step for mid range (max 30) | synthetic | `yStep == 10`; 4 ticks |
+| 043 | 5 page | null-cut gap break | synthetic cut null on day 3 | path `d` contains ≥ 2 `M` commands; no `NaN` |
+| 043 | 5 page | last end label uses last non-null cut | synthetic cut null on last point | `cut.end.team` is the non-null predecessor |
+| 043 | 5 page | localized month ticks | 60 synthetic days | `en` labels include "Nov"; `fi` include "marras" |
+| 043 | 5 page | step path commands | synthetic | path `d` contains both `H` and `V` |
+| 043 | 5 page | paceView loading | `series === undefined` | `state: 'loading'`; `loadingText` = `Loading…` |
+| 043 | 5 page | paceView unavailable (null) | `series === null` | `state: 'unavailable'`; message = `pace.unavailable` |
+| 043 | 5 page | paceView unavailable (schema) | `series.schemaVersion = 2` | `state: 'unavailable'` |
+| 043 | 5 page | paceView empty | `series.points.length < 2` | `state: 'empty'`; projection still rendered |
+| 043 | 5 page | paceView early | `data.standing.gp == 4` | `projection === t('pace.early')` |
+| 043 | 5 page | paceView projection math | `gp:5 pts:8` | projection `131` (EN: `82-game pace: 131 points`; FI equivalent) |
+| 043 | 5 page | paceView cutLabel fallback | last point `cutTeam: null` | cutLabel uses last non-null cutTeam |
+| 043 | 5 page | paceView placeholder leaks | flatten every state in both langs | no string contains `{` or `}` |
+| 043 | 5 page | loadSeriesOnce URL | spy fetchFn + season `20262027` | `/data/kiekkokeskus/history/20262027/series.json`; one call |
+| 043 | 5 page | loadSeriesOnce schema mismatch | fetchFn returns `schemaVersion: 2` | `{ok: false, reason: 'schema'}` |
+| 043 | 5 page | loadSeriesOnce fetch failure | fetchFn throws | `{ok: false, reason: 'fetch'}` |
+| 043 | 5 page | preview resolve history path | `/data/kiekkokeskus/history/20262027/series.json` | maps to `tests/golden/history/20262027/series.json` |
+| 043 | 5 page | preview reject bad season | season `..`, `2026`, `abcdefgh`, `202620271` | resolver returns `None` (no path traversal) |
+| 043 | 5 page | preview --break series | `transform("series.json", ..., break_="series")` | `schemaVersion → 999` |
+
 ### Date and Time Boundaries
 Logic takes "now" as a parameter and never reads the clock (CLAUDE.md conventions). Test:
 - "Yesterday" in ET when the run time is just after midnight UTC, which is still the previous day

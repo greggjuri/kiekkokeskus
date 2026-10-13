@@ -2,7 +2,7 @@
 
 **Created**: 2026-10-12
 **Initial**: `initials/init-09-history.md`
-**Status**: Ready
+**Status**: Complete (2026-10-12)
 **ADRs relied on**: ADR-003, 006, 007, 009, 013, 014, 020, 022–024, 026, 028, 030, 032–036, 038–039
 **New ADRs this PRP will add**: ADR-042 (season series in S3, gap-filled by the collector) and
 ADR-043 (charts are hand-rolled SVG), both in `docs/DECISIONS.md`. Draft bodies live in init-09.

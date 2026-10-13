@@ -1,19 +1,36 @@
 # Kiekkokeskus - Task Tracker
 
-**Spec numbers:** `01`–`09` are reserved by the backlog below. **The next free number for a new,
-unplanned spec is `11`.** Bump it whenever an unplanned spec is created (ADR-029).
+**Spec numbers:** `01`–`10` reserved. **The next free number for a new, unplanned spec is `11`.**
+Bump it whenever an unplanned spec is created (ADR-029).
 
-## Current: Phase 3 → Phase 4
+## Current: Phase 4 complete
 
 ### In Progress
-- [ ] `init-09-history` (Phase 4) — PRP: `prps/prp-09-history.md`
+*(none)*
 
 ### Up Next
-*(none)*
+*(none; all backlog phases done)*
 
 ---
 
 ## Recently Completed
+
+### init-09-history (2026-10-12)
+- [x] `/bolts` pace card live. New collector phase gap-fills
+      `data/kiekkokeskus/history/{season}/series.json` from dated standings (ADR-042): first
+      run built 11 points (2026-10-01..2026-10-11), raw gap-fetch slugs under
+      `raw/2026-10-12/`, snapshot copies of `bolts.json`/`leijonat.json` under
+      `history/2026-10-11/` (ADR-007 insurance). Second same-day invoke logged `gapFilled: 0,
+      points: 11` — idempotency confirmed. Two-step list_objects_v2 + get_object read with
+      exact-key assertion (PRP review caught that one-step get+404 can't survive IAM drift
+      under prefix-conditioned ListBucket). Hand-rolled SVG chart (ADR-043, ~300 lines, no
+      library): pure `paceGeometry` + thin `renderPaceChart`. `paceView` has four states
+      (loading/unavailable/empty/ok) and the projection text is independent of series state.
+      Series lives in a `main.js` closure, not on the controller — fetch-once contract
+      (ADR-030) preserved. Preview harness extended with `--break series` for local
+      unavailable-state demo. Smoke covers series schema + last-point matches
+      `bolts.dataDate`. ADR-042 + ADR-043 added. Settles the "Chart rendering" Open Question
+      (PRP-09)
 
 ### init-10-bolts-runner-up (2026-10-12)
 - [x] `standing.divisionLead.runnerUp = { team, pts, gamesInHand }` added to `bolts.json`
@@ -147,8 +164,7 @@ whichever phase it belongs to.
 - [ ] `init-08-leijonat-page`
 
 ### Phase 4 - History
-- [ ] `init-09-history` - snapshots, `history/index.json`, standings backfill, pace vs. cut line
-      chart
+- [x] `init-09-history` - series + daily snapshots + hand-rolled SVG pace chart (ADR-042, ADR-043)
 
 ### Future (unnumbered until specced)
 - Milestone watch (records API, weekly cache)
@@ -167,7 +183,6 @@ whichever phase it belongs to.
 ## Open Questions
 
 Each one is settled in the spec named. When it's settled, record it as an ADR and delete it here.
-- **Chart rendering**: hand-rolled SVG vs. a single vendored library (init-09)
 - **`raw/` publicly served**: accepted for now (ADR-020); revisit only if it matters
 - **Off-season gap**: PRP-03 falls back to `standings[0].seasonId` when schedule has no games on
   `dataDate`, so short in-season gaps don't alarm. **True off-season** (both schedule *and*
@@ -199,7 +214,7 @@ Each one is settled in the spec named. When it's settled, record it as an ADR an
 
 ---
 
-*Last updated: 2026-10-12 (init-10 complete; next: init-09)*
+*Last updated: 2026-10-12 (init-09 complete; all planned phases done)*
 
 ---
 

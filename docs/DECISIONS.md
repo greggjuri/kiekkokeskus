@@ -630,6 +630,89 @@ site/bolts/hero.webp, art/bolts-hero-source.jpg
 
 ---
 
+## ADR-042: Season series in S3, gap-filled by the collector
+
+**Date**: 2026-10-12 · **Status**: Accepted · extends ADR-007, uses ADR-009
+
+### Decision
+- Trend data lives in one file per season, `data/kiekkokeskus/history/{season}/series.json`,
+  not in N daily snapshots read by the browser. One fetch for the chart instead of ~200
+  (ADR-007's noted downside).
+- The collector reads the file, fills any missing dates from `standings/{date}` (ADR-009),
+  and writes it back. First run builds the season so far; missed runs heal on the next run.
+  A gap larger than 200 dates fails the run (`SeriesGapTooLarge`).
+- **Cut line is the Eastern Conference `wildcardSequence == 2` row**, which is different
+  from ADR-036's `playoffLine` reference (which switches between wildcardSequence 2 and 3
+  depending on whether Tampa is in). A chart needs one stable line.
+- Daily snapshots of `bolts.json` and `leijonat.json` are still written under
+  `history/{dataDate}/` (ADR-007 insurance for undated stats). `history/index.json` is
+  deferred until a page lists snapshots.
+
+### Reading the file: two-step list + get, exact-key match
+
+The collector role gains `s3:GetObject` on `data/kiekkokeskus/history/*` **and**
+`s3:ListBucket` with a `StringLike s3:prefix = data/kiekkokeskus/history/*` condition.
+
+**Existence is checked via `list_objects_v2(Bucket, Prefix=key, MaxKeys=1)`, then
+`get_object(Bucket, Key=key)`.** The file counts as present ONLY when `Contents[0].Key`
+equals the series key exactly — a prefix hit on `series.json.bak` or any other object whose
+key starts with the series key is treated as absent so a stray backup is never merged into
+"stored series".
+
+`AccessDenied` on either call fails the run. There is **no** "missing key is a clean 404"
+posture: a `GetObject` request carries no `s3:prefix`, so a prefix-conditioned `ListBucket`
+grant does NOT make `GetObject` on a missing key return 404 — it still returns 403,
+indistinguishable from a real IAM failure. The `ListObjectsV2` call does carry `s3:prefix`,
+so the conditioned grant allows it; that is what the existence check uses.
+
+### Rationale (PRP-09 review)
+The init draft described the old "missing key is a clean 404" mechanism. The PRP review
+caught that `GetObject` + a prefix-conditioned `ListBucket` cannot distinguish "no file
+yet" from "role lost GetObject permission" — both return 403 — so a one-step `GetObject`
+posture would silently rebuild the full season every day under IAM drift. The two-step
+read with an exact-key assertion fixes this and is also robust against stray prefix hits.
+
+### Consequences
+**Positive:** the browser makes two requests on `/bolts` (one lazy — ADR-030 fetch-once
+contract preserved). The collector now reads from S3, a first for this project, scoped to
+`history/`. Season rollover is painless because each season has its own file; last-season
+overlay is just a second fetch later.
+**Negative:** the collector role has three write/read statements now instead of one. The
+scope is still narrow (`data/kiekkokeskus/history/*`), and infra tests pin all three.
+
+### References
+initials/init-09-history.md, prps/prp-09-history.md,
+src/kiekkokeskus/history.py, src/kiekkokeskus/parse/series.py,
+src/kiekkokeskus/handler.py, infra/lib/kiekkokeskus-stack.ts,
+ADR-007, ADR-009, ADR-036
+
+---
+
+## ADR-043: Charts are hand-rolled SVG, no library
+
+**Date**: 2026-10-12 · **Status**: Accepted · settles the PLANNING/TASK open question
+
+### Decision
+Charts are drawn as inline SVG from a small shared module (`site/kiekkokeskus/chart.js`)
+with a pure `paceGeometry(points, options)` function tested in Node and a thin
+`renderPaceChart(root, {geometry, lang, strings})` writing the SVG. No chart library.
+
+### Rationale
+The only planned chart is two step lines over dates. A library would be the first
+third-party script in `site/`, add 40–200 KB against a 150 KB page budget, and need
+vendoring and updates. The hand-rolled version is about 300 lines and matches the page's
+own tokens (`--kk-text`, `--kk-muted`, `--kk-line-soft`).
+
+### Revisit
+If a future chart needs zoom, brushing, or many series.
+
+### References
+initials/init-09-history.md, prps/prp-09-history.md,
+site/kiekkokeskus/chart.js, site/bolts/view.js (paceView),
+site/bolts/main.js (renderPaceSection)
+
+---
+
 ## Template for New Decisions
 
 ```markdown

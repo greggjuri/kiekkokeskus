@@ -79,7 +79,7 @@ with traffic except CloudFront, which is already paid for by the site.
 - **Approach**: hand-written HTML + vanilla JS ES modules + CSS. No framework and no build step,
   matching the rest of jurigregg.com.
 - **i18n**: shared EN/FI module (ADR-028), `Intl` for numbers and dates
-- **Charts**: OPEN — hand-rolled SVG vs. a single vendored small library. Decide in init-09-history.
+- **Charts**: hand-rolled SVG (ADR-043). Pure `paceGeometry()` + thin `renderPaceChart()` in `site/kiekkokeskus/chart.js`.
 
 ### Infrastructure (`infra/`)
 - **IaC**: CDK v2, TypeScript, one stack `KiekkokeskusStack` (ADR-026), same shape as Pulsar
