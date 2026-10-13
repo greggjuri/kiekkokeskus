@@ -88,4 +88,35 @@ describe('KiekkokeskusStack', () => {
       }),
     }));
   });
+
+  test('collector role has s3:GetObject scoped to data/kiekkokeskus/history/* (ADR-042)', () => {
+    t.hasResourceProperties('AWS::IAM::Policy', Match.objectLike({
+      PolicyDocument: Match.objectLike({
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: 's3:GetObject',
+            Effect: 'Allow',
+            Resource: 'arn:aws:s3:::jurigregg-static-site/data/kiekkokeskus/history/*',
+          }),
+        ]),
+      }),
+    }));
+  });
+
+  test('collector role has s3:ListBucket with prefix condition on history/* (ADR-042)', () => {
+    t.hasResourceProperties('AWS::IAM::Policy', Match.objectLike({
+      PolicyDocument: Match.objectLike({
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: 's3:ListBucket',
+            Effect: 'Allow',
+            Resource: 'arn:aws:s3:::jurigregg-static-site',
+            Condition: Match.objectLike({
+              StringLike: { 's3:prefix': ['data/kiekkokeskus/history/*'] },
+            }),
+          }),
+        ]),
+      }),
+    }));
+  });
 });

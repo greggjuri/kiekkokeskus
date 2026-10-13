@@ -42,6 +42,20 @@ export class KiekkokeskusStack extends cdk.Stack {
       actions: ['s3:PutObject'],
       resources: [`arn:aws:s3:::${BUCKET_NAME}/${PREFIX}*`],
     }));
+    // ADR-042: read our own history/ for the season series file. GetObject carries no
+    // s3:prefix, so the ListBucket statement below (which does) is what the two-step
+    // existence check uses — GetObject only ever runs after List proved the exact key.
+    collectorRole.addToPolicy(new iam.PolicyStatement({
+      actions: ['s3:GetObject'],
+      resources: [`arn:aws:s3:::${BUCKET_NAME}/${PREFIX}history/*`],
+    }));
+    collectorRole.addToPolicy(new iam.PolicyStatement({
+      actions: ['s3:ListBucket'],
+      resources: [`arn:aws:s3:::${BUCKET_NAME}`],
+      conditions: {
+        StringLike: { 's3:prefix': [`${PREFIX}history/*`] },
+      },
+    }));
 
     const collector = new lambda.Function(this, 'Collector', {
       functionName: 'kiekkokeskus-collector',
