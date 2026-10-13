@@ -64,3 +64,10 @@ Real archived NHL payloads live here. **Never hand-write JSON.** Capture with
 | club-stats-VAN__20262027__2__2026-10-10.json.gz | https://api-web.nhle.com/v1/club-stats/VAN/20262027/2 | 2026-10-11T02:43:42Z | 200 | - | ADR-037 |
 | club-stats-WPG__20262027__2__2026-10-10.json.gz | https://api-web.nhle.com/v1/club-stats/WPG/20262027/2 | 2026-10-11T02:43:43Z | 200 | - | ADR-037 |
 | standings__2026-10-10__2026-10-11.json.gz | s3://.../raw/2026-10-11/standings__2026-10-10.json.gz (copied from production raw archive per TESTING.md rule 5; TBL leads Atlantic div seq=1, OTT runner-up seq=2, both 8pts/5gp — ties on points) | 2026-10-11T10:00Z (production run) | 200 | - | ADR-041 |
+| standings__2026-10-03__2026-10-12.json.gz | https://api-web.nhle.com/v1/standings/2026-10-03 | 2026-10-13T00:03:06Z | 200 | - | ADR-042 |
+| standings__2026-10-04__2026-10-12.json.gz | https://api-web.nhle.com/v1/standings/2026-10-04 | 2026-10-13T00:03:07Z | 200 | - | ADR-042 |
+| standings__2026-10-05__2026-10-12.json.gz | https://api-web.nhle.com/v1/standings/2026-10-05 | 2026-10-13T00:03:07Z | 200 | - | ADR-042 |
+| standings__2026-10-06__2026-10-12.json.gz | https://api-web.nhle.com/v1/standings/2026-10-06 | 2026-10-13T00:03:08Z | 200 | - | ADR-042 |
+| standings__2026-10-07__2026-10-12.json.gz | https://api-web.nhle.com/v1/standings/2026-10-07 | 2026-10-13T00:03:09Z | 200 | - | ADR-042 |
+| standings__2026-10-11__2026-10-12.json.gz | s3://.../raw/2026-10-12/standings__2026-10-11.json.gz (copied) | 2026-10-12T10:00:00Z | 200 | - | ADR-042 |
+| standings__2026-10-10__2026-10-11__no-wildcard2.json.gz | hand variant of standings__2026-10-10__2026-10-11.json.gz | 2026-10-12T19:40:00Z | 200 | East row with wildcardSequence==2 stripped | ADR-015,ADR-042 |
