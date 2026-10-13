@@ -15,6 +15,7 @@ BASE = "https://jurigregg.com"
 HEALTH_PATH = "/data/kiekkokeskus/_health.json"
 BOLTS_PATH = "/data/kiekkokeskus/bolts.json"
 LEIJONAT_PATH = "/data/kiekkokeskus/leijonat.json"
+SERIES_PATH_TMPL = "/data/kiekkokeskus/history/{season}/series.json"
 CSS_PATH = "/kiekkokeskus/kk.css"
 JS_PATH = "/kiekkokeskus/i18n.js"
 BOLTS_PAGE = "/bolts"
@@ -123,6 +124,7 @@ def main() -> int:
         ok &= _check("health endpoint", False, repr(e))
 
     bolts_data_date: str | None = None
+    bolts_season: str | None = None
     try:
         status, headers, body = _get(f"{BASE}{BOLTS_PATH}")
         ok &= _check("GET bolts 200", status == 200, f"status={status}")
@@ -146,6 +148,8 @@ def main() -> int:
             )
         dd = payload.get("dataDate")
         bolts_data_date = dd if isinstance(dd, str) else None
+        season = payload.get("season")
+        bolts_season = season if isinstance(season, str) else None
         skaters = payload.get("skaters") or []
         ok &= _check(
             "bolts has >= 1 skater row",
@@ -154,6 +158,47 @@ def main() -> int:
         )
     except Exception as e:  # noqa: BLE001
         ok &= _check("bolts endpoint", False, repr(e))
+
+    # Series file (ADR-042): one point per date from first regular-season game through
+    # bolts.dataDate. Season comes from the live bolts.json so a season rollover doesn't
+    # fail smoke silently.
+    if bolts_season is not None:
+        try:
+            series_path = SERIES_PATH_TMPL.format(season=bolts_season)
+            status, headers, body = _get(f"{BASE}{series_path}")
+            ok &= _check("GET series 200", status == 200, f"status={status}")
+            cache = headers.get("cache-control", "")
+            ok &= _check(
+                "series Cache-Control max-age=300",
+                "max-age=300" in cache,
+                f"cache-control={cache!r}",
+            )
+            payload = json.loads(body)
+            ok &= _check(
+                "series schemaVersion == 1",
+                payload.get("schemaVersion") == 1,
+                f"schemaVersion={payload.get('schemaVersion')!r}",
+            )
+            ok &= _check(
+                "series season matches bolts",
+                payload.get("season") == bolts_season,
+                f"series.season={payload.get('season')!r} bolts.season={bolts_season!r}",
+            )
+            points = payload.get("points") or []
+            ok &= _check(
+                "series has >= 1 point",
+                isinstance(points, list) and len(points) >= 1,
+                f"len(points)={len(points)}",
+            )
+            if points and bolts_data_date is not None:
+                last_date = points[-1].get("date") if isinstance(points[-1], dict) else None
+                ok &= _check(
+                    "series last point matches bolts.dataDate",
+                    last_date == bolts_data_date,
+                    f"series.last={last_date!r} bolts.dataDate={bolts_data_date!r}",
+                )
+        except Exception as e:  # noqa: BLE001
+            ok &= _check("series endpoint", False, repr(e))
 
     try:
         status, headers, body = _get(f"{BASE}{LEIJONAT_PATH}")
