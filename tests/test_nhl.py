@@ -16,21 +16,12 @@ from kiekkokeskus.nhl import (
     url_boxscore,
     url_club_schedule_season,
     url_club_stats,
-    url_goalie_bios,
-    url_goalie_rookies_nationality,
-    url_goalie_summary_nationality,
     url_schedule,
-    url_skater_bios,
-    url_skater_faceoff,
-    url_skater_faceoff_nationality,
-    url_skater_realtime,
-    url_skater_realtime_nationality,
-    url_skater_rookies_nationality,
-    url_skater_summary,
-    url_skater_summary_nationality,
     url_standings,
-    url_team_summary,
 )
+
+# NOTE: the 10 old stats REST URL builders were superseded by url_stats_rest (ADR-044).
+# Their tests moved to tests/test_nhl_stats_rest.py.
 
 
 class FakeResp:
@@ -61,7 +52,7 @@ class FakeSleep:
 # --- URL builders ------------------------------------------------------------
 
 
-def test_url_builders_use_dated_values_and_no_now() -> None:
+def test_api_web_url_builders_use_dated_values_and_no_now() -> None:
     d = date(2026, 10, 2)
     urls = [
         url_schedule(d),
@@ -69,18 +60,6 @@ def test_url_builders_use_dated_values_and_no_now() -> None:
         url_club_schedule_season("TBL", "20262027"),
         url_club_stats("TBL", "20262027"),
         url_boxscore(2026020010),
-        url_skater_bios("20262027", start=0, limit=1000),
-        url_goalie_bios("20262027", start=0, limit=1000),
-        url_skater_summary("20262027"),
-        url_skater_realtime("20262027"),
-        url_skater_faceoff("20262027"),
-        url_team_summary("20262027"),
-        url_skater_summary_nationality("20262027"),
-        url_skater_realtime_nationality("20262027"),
-        url_skater_faceoff_nationality("20262027"),
-        url_goalie_summary_nationality("20262027"),
-        url_skater_rookies_nationality("20262027"),
-        url_goalie_rookies_nationality("20262027"),
     ]
     for u in urls:
         # path segment check (not just substring): "/now" and "now/" shouldn't appear
@@ -88,65 +67,6 @@ def test_url_builders_use_dated_values_and_no_now() -> None:
         assert "now" not in segs, f"'now' segment in {u}"
     assert "2026-10-02" in urls[0]
     assert "/club-stats/TBL/20262027/2" in urls[3]
-    assert "cayenneExp=" in urls[5]
-    assert "limit=1000" in urls[5]
-
-
-def test_stats_rest_team_filtered_urls_carry_cayenneexp() -> None:
-    # Default limit is 1000; team defaults to TBL
-    for u in [
-        url_skater_summary("20262027"),
-        url_skater_realtime("20262027"),
-        url_skater_faceoff("20262027"),
-    ]:
-        assert "cayenneExp=" in u
-        assert "gameTypeId%3D2" in u, "gameTypeId=2 required (ADR-014)"
-        assert "teamAbbrevs%3D%22TBL%22" in u, "TBL filter required"
-        assert "seasonId%3D20262027" in u
-        assert "limit=1000" in u
-        assert "start=0" in u
-
-    # Specific paths
-    assert "/skater/summary?" in url_skater_summary("20262027")
-    assert "/skater/realtime?" in url_skater_realtime("20262027")
-    assert "/skater/faceoffpercentages?" in url_skater_faceoff("20262027")
-
-
-def test_team_summary_url_is_league_wide() -> None:
-    u = url_team_summary("20262027")
-    assert "/team/summary?" in u
-    assert "cayenneExp=" in u
-    assert "gameTypeId%3D2" in u
-    assert "seasonId%3D20262027" in u
-    assert "teamAbbrevs" not in u, "team summary must not filter by team"
-
-
-def test_fin_nationality_filtered_urls() -> None:
-    """ADR-037: FIN nationality filter on stats REST endpoints."""
-    builders = [
-        (url_skater_summary_nationality, "/skater/summary?"),
-        (url_skater_realtime_nationality, "/skater/realtime?"),
-        (url_skater_faceoff_nationality, "/skater/faceoffpercentages?"),
-        (url_goalie_summary_nationality, "/goalie/summary?"),
-    ]
-    for fn, path in builders:
-        u = fn("20262027")
-        assert path in u
-        assert "cayenneExp=" in u
-        assert "gameTypeId%3D2" in u
-        assert "nationalityCode%3D%22FIN%22" in u
-        assert "seasonId%3D20262027" in u
-        assert "teamAbbrevs" not in u, "nationality filter must not also filter by team"
-        assert "isRookie" not in u
-
-
-def test_rookie_filter_urls_add_isRookie() -> None:
-    for fn in (url_skater_rookies_nationality, url_goalie_rookies_nationality):
-        u = fn("20262027")
-        assert "cayenneExp=" in u
-        assert "isRookie%3D1" in u
-        assert "nationalityCode%3D%22FIN%22" in u
-        assert "gameTypeId%3D2" in u
 
 
 # --- Fetch -------------------------------------------------------------------
@@ -209,6 +129,41 @@ def test_fetch_404_fails_immediately_without_retry() -> None:
     with pytest.raises(FetchError, match="non-retryable 404"):
         fetch("https://x", opener=opener, sleep=sleep)
     assert sleep.calls == []  # no delays
+
+
+def test_fetch_400_body_in_error_text() -> None:
+    """ADR-044: on a non-retryable HTTPError, the body (first 200 chars) ends up in the
+    FetchError message so the handler's manifest row names what the NHL rejected."""
+    body = b'{"message":"Unsupported request (TEAM)"}'
+
+    def opener(req: Any, timeout: float) -> Any:
+        raise urllib.error.HTTPError("u", 400, "bad request", {}, io.BytesIO(body))
+
+    sleep = FakeSleep()
+    with pytest.raises(FetchError) as excinfo:
+        fetch("https://x", opener=opener, sleep=sleep)
+    msg = str(excinfo.value)
+    assert "non-retryable 400" in msg
+    assert "Unsupported request (TEAM)" in msg
+
+
+def test_fetch_400_body_truncated_to_200_chars() -> None:
+    """Pathological-long 400 bodies must not bloat the manifest."""
+    long_body = b'{"message":"' + b"X" * 500 + b'"}'
+
+    def opener(req: Any, timeout: float) -> Any:
+        raise urllib.error.HTTPError("u", 400, "bad request", {}, io.BytesIO(long_body))
+
+    with pytest.raises(FetchError) as excinfo:
+        fetch("https://x", opener=opener, sleep=FakeSleep())
+    msg = str(excinfo.value)
+    # The snippet appears as a quoted repr() of the str, so leading `'` is part of the output.
+    # Find the body='...' chunk and assert it stays ≤ ~200 chars of content.
+    assert "body=" in msg
+    body_part = msg.split("body=", 1)[1]
+    # Strip the outer quote characters; count the inner content length.
+    inner = body_part.strip("'").strip('"')
+    assert len(inner) <= 200, f"body snippet {len(inner)} chars exceeds 200"
 
 
 def test_fetch_records_redirect() -> None:

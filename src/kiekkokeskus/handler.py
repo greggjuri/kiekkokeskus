@@ -25,11 +25,14 @@ from kiekkokeskus.archive import (
     iso_z,
     make_request_row,
     write_manifest,
-    write_raw,
+)
+from kiekkokeskus.fetch_helpers import (
+    STATS_REST_MAX_PAGES,
+    _fetch_and_archive,
+    paginate_stats_rest,
 )
 from kiekkokeskus.parse import schedule as sched_parse
 from kiekkokeskus.parse import standings as st_parse
-from kiekkokeskus.parse import stats_rest
 from kiekkokeskus.season import resolve_data_date, run_date_et
 
 log = logging.getLogger(__name__)
@@ -101,69 +104,6 @@ def _write_health(
     body = json.dumps(payload, separators=(",", ":")).encode()
     put(key, body, "application/json", "public, max-age=300", None)
     return key
-
-
-def _check_stats_rest(payload: dict | None, slug: str, requests: list) -> None:
-    """If a stats REST payload is paginated unexpectedly, mark the last manifest row as errored.
-
-    `_fetch_and_archive` appends the row before this is called, so index -1 is correct.
-    ADR-035: raise loudly rather than silently truncate; the had_error branch at the end picks
-    this up.
-    """
-    if payload is None:
-        return
-    try:
-        stats_rest.check_complete(payload, slug)
-    except stats_rest.StatsRestTruncated as e:
-        requests[-1].error = str(e)
-
-
-def _fetch_and_archive(
-    *,
-    put: PutObject,
-    now: Callable[[], datetime],
-    run_date,
-    slug: str,
-    url: str,
-    requests: list,
-    fetch_fn=nhl.fetch,
-) -> dict[str, Any] | None:
-    """Returns the parsed JSON payload, or None on fetch failure. Appends a manifest row."""
-    try:
-        r = fetch_fn(url)
-    except Exception as e:  # noqa: BLE001
-        requests.append(
-            make_request_row(
-                slug=slug,
-                url=url,
-                final_url="",
-                status=0,
-                body=None,
-                sha=None,
-                fetched_at=iso_z(now()),
-                attempts=0,
-                error=str(e),
-            )
-        )
-        return None
-    _, sha, _ = write_raw(put=put, run_date=run_date, slug=slug, body=r.body)
-    requests.append(
-        make_request_row(
-            slug=slug,
-            url=url,
-            final_url=r.final_url,
-            status=r.status,
-            body=r.body,
-            sha=sha,
-            fetched_at=iso_z(now()),
-            attempts=r.attempts,
-            error=None,
-        )
-    )
-    try:
-        return json.loads(r.body)
-    except json.JSONDecodeError:
-        return None
 
 
 def handler(
@@ -297,22 +237,32 @@ def handler(
         if bx_payload is not None:
             boxscore_payloads.append(bx_payload)
 
-    # Step 5: bios paginated. Collect pages into bodies for init-05 build.
+    # Step 5: bios paginated at 100 (ADR-044). Collect pages into bodies for init-05 build.
+    # Keeps the list-of-pages shape because parse/bios.py already walks pages and detects
+    # BiosDuplicateError (ADR-011). Same canonical builder as everything else.
     bodies["bios-skater"] = []
     bodies["bios-goalie"] = []
-    for family, url_fn, bucket in (
-        ("skater-bios-FIN", nhl.url_skater_bios, "bios-skater"),
-        ("goalie-bios-FIN", nhl.url_goalie_bios, "bios-goalie"),
+    for family, path, sort_const, bucket in (
+        ("skater-bios-FIN", "skater/bios", nhl.SORT_SKATER_BIOS, "bios-skater"),
+        ("goalie-bios-FIN", "goalie/bios", nhl.SORT_GOALIE_BIOS, "bios-goalie"),
     ):
         start = 0
         page = 0
-        while True:
+        while page < STATS_REST_MAX_PAGES:
+            url = nhl.url_stats_rest(
+                path=path,
+                sort=sort_const,
+                terms={"gameTypeId": 2, "nationalityCode": "FIN"},
+                season=season,
+                start=start,
+                limit=100,
+            )
             payload = _fetch_and_archive(
                 put=put,
                 now=now,
                 run_date=run_date,
                 slug=f"{family}__{season}__p{page}",
-                url=url_fn(season, start=start, limit=1000),
+                url=url,
                 requests=manifest.requests,
                 fetch_fn=fetch_fn,
             )
@@ -353,81 +303,77 @@ def handler(
         if payload is not None:
             bodies["club-stats-by-team"][team] = payload
 
-    # Step 6: stats REST — TBL-scoped skater reports + league-wide team summary.
-    # Single-page fetches with limit=1000. Pagination guard (ADR-035): raise loudly on
-    # unexpected truncation by marking the manifest row as errored.
-    for bucket, slug_prefix, url_fn in (
-        ("skater-summary", "skater-summary-TBL", nhl.url_skater_summary),
-        ("skater-realtime", "skater-realtime-TBL", nhl.url_skater_realtime),
-        ("skater-faceoff", "skater-faceoff-TBL", nhl.url_skater_faceoff),
+    # Steps 6–8: stats REST reports via the canonical paginating helper (ADR-044).
+    # TBL franchise + league-wide team-summary, then FIN nationality-filtered reports,
+    # then isRookie-filtered rookie flag sets. Each call paginates at 100 rows and dedupes
+    # on playerId (teamId for team/summary). The old _check_stats_rest truncation guard is
+    # subsumed by _paginate_stats_rest's STATS_REST_MAX_PAGES exhaustion branch.
+    tbl_terms = {"franchiseId": nhl.TBL_FRANCHISE_ID, "gameTypeId": 2}
+    fin_terms = {"gameTypeId": 2, "nationalityCode": "FIN"}
+    fin_rookie_terms = {"gameTypeId": 2, "isRookie": "1", "nationalityCode": "FIN"}
+
+    for bucket, slug_base, path, sort_const, terms in (
+        ("skater-summary", "skater-summary-TBL", "skater/summary", nhl.SORT_POINTS, tbl_terms),
+        ("skater-realtime", "skater-realtime-TBL", "skater/realtime", nhl.SORT_HITS, tbl_terms),
+        (
+            "skater-faceoff",
+            "skater-faceoff-TBL",
+            "skater/faceoffpercentages",
+            nhl.SORT_FACEOFFS,
+            tbl_terms,
+        ),
+        (
+            "team-summary",
+            "team-summary",
+            "team/summary",
+            nhl.SORT_TEAM_SUMMARY,
+            {"gameTypeId": 2},
+        ),
+        ("summary-FIN", "skater-summary-FIN", "skater/summary", nhl.SORT_POINTS, fin_terms),
+        ("realtime-FIN", "skater-realtime-FIN", "skater/realtime", nhl.SORT_HITS, fin_terms),
+        (
+            "faceoff-FIN",
+            "skater-faceoff-FIN",
+            "skater/faceoffpercentages",
+            nhl.SORT_FACEOFFS,
+            fin_terms,
+        ),
+        (
+            "goalie-summary-FIN",
+            "goalie-summary-FIN",
+            "goalie/summary",
+            nhl.SORT_GOALIE,
+            fin_terms,
+        ),
+        (
+            "rookies-FIN",
+            "skater-rookies-FIN",
+            "skater/summary",
+            nhl.SORT_POINTS,
+            fin_rookie_terms,
+        ),
+        (
+            "goalie-rookies-FIN",
+            "goalie-rookies-FIN",
+            "goalie/summary",
+            nhl.SORT_GOALIE,
+            fin_rookie_terms,
+        ),
     ):
-        slug = f"{slug_prefix}__{season}"
-        payload = _fetch_and_archive(
+        payload = paginate_stats_rest(
             put=put,
             now=now,
             run_date=run_date,
-            slug=slug,
-            url=url_fn(season),
+            slug_base=slug_base,
+            path=path,
+            sort=sort_const,
+            terms=terms,
+            season=season,
             requests=manifest.requests,
             fetch_fn=fetch_fn,
         )
         if payload is not None:
             bodies[bucket] = payload
-            _check_stats_rest(payload, slug, manifest.requests)
-
-    ts_slug = f"team-summary__{season}"
-    ts_payload = _fetch_and_archive(
-        put=put,
-        now=now,
-        run_date=run_date,
-        slug=ts_slug,
-        url=nhl.url_team_summary(season),
-        requests=manifest.requests,
-        fetch_fn=fetch_fn,
-    )
-    if ts_payload is not None:
-        bodies["team-summary"] = ts_payload
-        _check_stats_rest(ts_payload, ts_slug, manifest.requests)
-
-    # Step 7: FIN nationality-filtered stats REST (ADR-037). Four 1-page fetches, guarded.
-    for bucket, slug_prefix, url_fn in (
-        ("summary-FIN", "skater-summary-FIN", nhl.url_skater_summary_nationality),
-        ("realtime-FIN", "skater-realtime-FIN", nhl.url_skater_realtime_nationality),
-        ("faceoff-FIN", "skater-faceoff-FIN", nhl.url_skater_faceoff_nationality),
-        ("goalie-summary-FIN", "goalie-summary-FIN", nhl.url_goalie_summary_nationality),
-    ):
-        slug = f"{slug_prefix}__{season}"
-        payload = _fetch_and_archive(
-            put=put,
-            now=now,
-            run_date=run_date,
-            slug=slug,
-            url=url_fn(season),
-            requests=manifest.requests,
-            fetch_fn=fetch_fn,
-        )
-        if payload is not None:
-            bodies[bucket] = payload
-            _check_stats_rest(payload, slug, manifest.requests)
-
-    # Step 8: FIN rookie flag via isRookie=1 filter (ADR-037). Two 1-page fetches.
-    for bucket, slug_prefix, url_fn in (
-        ("rookies-FIN", "skater-rookies-FIN", nhl.url_skater_rookies_nationality),
-        ("goalie-rookies-FIN", "goalie-rookies-FIN", nhl.url_goalie_rookies_nationality),
-    ):
-        slug = f"{slug_prefix}__{season}"
-        payload = _fetch_and_archive(
-            put=put,
-            now=now,
-            run_date=run_date,
-            slug=slug,
-            url=url_fn(season),
-            requests=manifest.requests,
-            fetch_fn=fetch_fn,
-        )
-        if payload is not None:
-            bodies[bucket] = payload
-            _check_stats_rest(payload, slug, manifest.requests)
 
     # Fail loudly if any request errored
     had_error = any(req.error for req in manifest.requests)

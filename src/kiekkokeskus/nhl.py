@@ -89,129 +89,98 @@ def url_boxscore(game_id: int) -> str:
     return _assert_no_now(f"{_API_WEB}/gamecenter/{game_id}/boxscore")
 
 
-def _bios_url(path: str, season: str, start: int, limit: int) -> str:
-    from urllib.parse import urlencode
+# --- stats REST canonical builder (ADR-044) ---------------------------------
+#
+# From 2026-12-17 the api.nhle.com/stats/rest endpoints reject any query not shaped like
+# NHL.com's own stats pages send, returning `400 {"message":"Unsupported request (X)"}`
+# where X ∈ {SEASON, TEAM, GAME_TYPE, CANONICAL_ORDER, PAGINATION, PARAM, SORT, VALUE}.
+# One builder owns all 12 stats REST requests. Call sites drop their hand-rolled URLs.
+# See ADR-044 (DECISIONS-DATA.md).
 
-    qs = urlencode(
-        {
-            "cayenneExp": f'seasonId={season} and nationalityCode="FIN"',
-            "limit": str(limit),
-            "start": str(start),
-        }
+TBL_FRANCHISE_ID = 31  # ADR-044 supersedes teamAbbrevs="TBL" (ADR-035)
+STATS_REST_MAX_LIMIT = 100
+
+# Sort whitelists per report. The API accepts ONLY these exact sort shapes; playerId is a
+# required tiebreaker on every skater report and teamId on team-summary. Goalie reports
+# need the three-key form (two-key `wins`+`savePct` returns 400 SORT — verified 2026-12-19).
+SORT_POINTS = [("points", "DESC"), ("playerId", "ASC")]
+SORT_HITS = [("hits", "DESC"), ("playerId", "ASC")]
+SORT_FACEOFFS = [("totalFaceoffs", "DESC"), ("playerId", "ASC")]
+SORT_TEAM_SUMMARY = [("points", "DESC"), ("teamId", "ASC")]
+SORT_GOALIE = [("wins", "DESC"), ("savePct", "DESC"), ("playerId", "ASC")]
+SORT_SKATER_BIOS = [("lastName", "ASC_CI"), ("skaterFullName", "ASC_CI"), ("playerId", "ASC")]
+SORT_GOALIE_BIOS = [("lastName", "ASC_CI"), ("goalieFullName", "ASC_CI"), ("playerId", "ASC")]
+
+
+def _encode_canonical(raw: str) -> str:
+    """Percent-encode to match NHL.com's own requests byte-for-byte.
+
+    Encodes space, <, >, ", [, {, }, ]. Leaves =, :, , unchanged (NHL.com leaves them raw
+    inside sort and cayenneExp). urllib's urlencode uses + for space, which the API
+    rejects as PARAM.
+    """
+    return (
+        raw.replace("%", "%25")  # safety: no raw % in our inputs, but be defensive
+        .replace(" ", "%20")
+        .replace("<", "%3C")
+        .replace(">", "%3E")
+        .replace('"', "%22")
+        .replace("[", "%5B")
+        .replace("]", "%5D")
+        .replace("{", "%7B")
+        .replace("}", "%7D")
     )
-    return _assert_no_now(f"{_STATS}/{path}?{qs}")
 
 
-def url_skater_bios(season: str, start: int = 0, limit: int = 1000) -> str:
-    return _bios_url("skater/bios", season, start, limit)
+def _format_term(key: str, value: int | str) -> str:
+    """Render one filter term. ints bare, strs quoted (NHL.com convention)."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return f"{key}={value}"
+    return f'{key}="{value}"'
 
 
-def url_goalie_bios(season: str, start: int = 0, limit: int = 1000) -> str:
-    return _bios_url("goalie/bios", season, start, limit)
+def _format_sort(sort: list[tuple[str, str]]) -> str:
+    """Render the sort array as JSON then percent-encode. Keeps unencoded =, :, , inside."""
+    items = [{"property": prop, "direction": direction} for prop, direction in sort]
+    # separators=(',', ':') so JSON doesn't insert extra spaces; the API reads only the
+    # exact shape NHL.com sends.
+    j = json.dumps(items, separators=(",", ":"))
+    return _encode_canonical(j)
 
 
-def _stats_rest_team_url(path: str, season: str, team: str, start: int, limit: int) -> str:
-    """Stats REST team-filtered URL builder (ADR-035 team-scoped sources)."""
-    from urllib.parse import urlencode
-
-    qs = urlencode(
-        {
-            "cayenneExp": f'gameTypeId=2 and teamAbbrevs="{team}" and seasonId={season}',
-            "limit": str(limit),
-            "start": str(start),
-        }
-    )
-    return _assert_no_now(f"{_STATS}/{path}?{qs}")
-
-
-def url_skater_summary(season: str, team: str = "TBL", *, start: int = 0, limit: int = 1000) -> str:  # noqa: E501
-    return _stats_rest_team_url("skater/summary", season, team, start, limit)
-
-
-def url_skater_realtime(
-    season: str, team: str = "TBL", *, start: int = 0, limit: int = 1000
-) -> str:  # noqa: E501
-    return _stats_rest_team_url("skater/realtime", season, team, start, limit)
-
-
-def url_skater_faceoff(season: str, team: str = "TBL", *, start: int = 0, limit: int = 1000) -> str:  # noqa: E501
-    """ADR-035: `totalFaceoffs` lives here; needed to distinguish 'took none' from 'won 0 %'."""
-    return _stats_rest_team_url("skater/faceoffpercentages", season, team, start, limit)
-
-
-def url_team_summary(season: str, *, start: int = 0, limit: int = 1000) -> str:
-    """All 32 teams. Used for PP%/PK% league ranks (ADR-036)."""
-    from urllib.parse import urlencode
-
-    qs = urlencode(
-        {
-            "cayenneExp": f"gameTypeId=2 and seasonId={season}",
-            "limit": str(limit),
-            "start": str(start),
-        }
-    )
-    return _assert_no_now(f"{_STATS}/team/summary?{qs}")
-
-
-def _stats_rest_nationality_url(
+def url_stats_rest(
+    *,
     path: str,
+    sort: list[tuple[str, str]],
+    terms: dict[str, int | str],
     season: str,
-    nationality: str,
-    start: int,
-    limit: int,
-    is_rookie: bool = False,
+    start: int = 0,
+    limit: int = 100,
 ) -> str:
-    """Stats REST nationality-filtered URL (ADR-037). `is_rookie=True` adds `and isRookie=1`."""
-    from urllib.parse import urlencode
+    """Build a canonical stats REST URL (ADR-044).
 
-    expr = f'gameTypeId=2 and nationalityCode="{nationality}" and seasonId={season}'
-    if is_rookie:
-        expr += " and isRookie=1"
-    qs = urlencode({"cayenneExp": expr, "limit": str(limit), "start": str(start)})
+    Params are emitted in exactly this order: isAggregate=false, isGame=false, sort, start,
+    limit, cayenneExp. `terms` keys are sorted alphabetically; the season range
+    (`seasonId<=X and seasonId>=X`) is always appended last. Ints go bare, strings quoted.
+    Raises ValueError if `limit > STATS_REST_MAX_LIMIT` (API would return 400 PAGINATION).
+    """
+    if limit > STATS_REST_MAX_LIMIT:
+        raise ValueError(f"limit {limit} exceeds stats REST cap of {STATS_REST_MAX_LIMIT}")
+
+    cayenne_parts: list[str] = []
+    for key in sorted(terms):
+        cayenne_parts.append(_format_term(key, terms[key]))
+    cayenne_parts.append(f"seasonId<={season}")
+    cayenne_parts.append(f"seasonId>={season}")
+    cayenne = _encode_canonical(" and ".join(cayenne_parts))
+
+    sort_str = _format_sort(sort)
+
+    qs = (
+        f"isAggregate=false&isGame=false&sort={sort_str}"
+        f"&start={start}&limit={limit}&cayenneExp={cayenne}"
+    )
     return _assert_no_now(f"{_STATS}/{path}?{qs}")
-
-
-def url_skater_summary_nationality(
-    season: str, nationality: str = "FIN", *, start: int = 0, limit: int = 1000
-) -> str:  # noqa: E501
-    return _stats_rest_nationality_url("skater/summary", season, nationality, start, limit)
-
-
-def url_skater_realtime_nationality(
-    season: str, nationality: str = "FIN", *, start: int = 0, limit: int = 1000
-) -> str:  # noqa: E501
-    return _stats_rest_nationality_url("skater/realtime", season, nationality, start, limit)
-
-
-def url_skater_faceoff_nationality(
-    season: str, nationality: str = "FIN", *, start: int = 0, limit: int = 1000
-) -> str:  # noqa: E501
-    return _stats_rest_nationality_url(
-        "skater/faceoffpercentages", season, nationality, start, limit
-    )
-
-
-def url_goalie_summary_nationality(
-    season: str, nationality: str = "FIN", *, start: int = 0, limit: int = 1000
-) -> str:  # noqa: E501
-    return _stats_rest_nationality_url("goalie/summary", season, nationality, start, limit)
-
-
-def url_skater_rookies_nationality(
-    season: str, nationality: str = "FIN", *, limit: int = 1000
-) -> str:  # noqa: E501
-    """ADR-037: `isRookie=1` cayenneExp filter — returns rookie-only rows."""
-    return _stats_rest_nationality_url(
-        "skater/summary", season, nationality, 0, limit, is_rookie=True
-    )
-
-
-def url_goalie_rookies_nationality(
-    season: str, nationality: str = "FIN", *, limit: int = 1000
-) -> str:  # noqa: E501
-    return _stats_rest_nationality_url(
-        "goalie/summary", season, nationality, 0, limit, is_rookie=True
-    )
 
 
 # --- Fetch -------------------------------------------------------------------
@@ -283,7 +252,18 @@ def fetch(
             headers = {k.lower(): v for k, v in e.headers.items()} if e.headers else {}
             if not _is_retryable(e.code):
                 last_error = f"HTTP {e.code}"
-                raise FetchError(f"non-retryable {e.code} for {url}") from e
+                # Read the body once (urllib HTTPError is a file-like) and truncate to
+                # 200 chars; needed so the manifest shows "Unsupported request (TEAM)"
+                # instead of just "400" (ADR-044).
+                body_snippet = ""
+                try:
+                    raw_body = e.read()
+                    if raw_body:
+                        body_snippet = raw_body.decode("utf-8", errors="replace")[:200]
+                except Exception:  # noqa: BLE001  - defensive; body may already be consumed
+                    body_snippet = ""
+                suffix = f" body={body_snippet!r}" if body_snippet else ""
+                raise FetchError(f"non-retryable {e.code} for {url}{suffix}") from e
             last_error = f"HTTP {e.code}"
             if attempt == MAX_ATTEMPTS:
                 raise FetchError(f"gave up after {attempt} attempts on {url}: {last_error}") from e

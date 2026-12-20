@@ -169,7 +169,7 @@ def test_happy_path_writes_raw_manifest_and_health() -> None:
             "team/summary": b'{"data":[],"total":0}',
             # FIN stats REST + rookie filter (init-05). Match on the gameTypeId+FIN substring
             # which is present in stats REST FIN URLs but NOT in bios URLs.
-            "gameTypeId%3D2+and+nationalityCode%3D%22FIN%22": b'{"data":[],"total":0}',
+            "goalie/summary": b'{"data":[],"total":0}',
         }
     )
 
@@ -315,7 +315,7 @@ def test_season_fallback_via_standings_when_schedule_empty_for_data_date() -> No
             "skater/realtime": b'{"data":[],"total":0}',
             "skater/faceoffpercentages": b'{"data":[],"total":0}',
             "team/summary": b'{"data":[],"total":0}',
-            "gameTypeId%3D2+and+nationalityCode%3D%22FIN%22": b'{"data":[],"total":0}',
+            "goalie/summary": b'{"data":[],"total":0}',
         }
     )
     s3, stubber = _s3_series_absent()
@@ -378,7 +378,7 @@ def test_fetch_failure_records_error_and_prevents_health() -> None:
             "skater/realtime": b'{"data":[],"total":0}',
             "skater/faceoffpercentages": b'{"data":[],"total":0}',
             "team/summary": b'{"data":[],"total":0}',
-            "gameTypeId%3D2+and+nationalityCode%3D%22FIN%22": b'{"data":[],"total":0}',
+            "goalie/summary": b'{"data":[],"total":0}',
         }
     )
     with pytest.raises(RuntimeError, match="errored requests"):
@@ -427,7 +427,7 @@ _HAPPY_FETCH_STUBS = {
     "skater/realtime": b'{"data":[],"total":0}',
     "skater/faceoffpercentages": b'{"data":[],"total":0}',
     "team/summary": b'{"data":[],"total":0}',
-    "gameTypeId%3D2+and+nationalityCode%3D%22FIN%22": b'{"data":[],"total":0}',
+    "goalie/summary": b'{"data":[],"total":0}',
 }
 
 
@@ -518,13 +518,18 @@ def test_both_builders_fail_neither_written_no_health(
     assert any(k.endswith("_manifest.json") for k in keys)
 
 
-def test_stats_rest_truncated_marks_manifest_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """ADR-035 pagination guard: total > len(data) → manifest row errored, run fails."""
+def test_stats_rest_page_overlap_marks_manifest_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ADR-044 cross-page dedupe: same playerId on page 0 and page 1 → StatsRestPageOverlap.
+
+    Supersedes the ADR-035 StatsRestTruncated guard — the new pagination helper will issue
+    additional page fetches on `total > len(merged)`, and if the server still returns
+    overlapping rows (e.g. live data shifting mid-run), that's a hard error.
+    """
     sched_body = _load_fixture("schedule__2026-10-01__2026-10-03.json.gz")
     st_body = _load_fixture("standings__2026-10-01__2026-10-03.json.gz")
     stub = b'{"ok": true, "games": []}'
-    # Truncated skater/summary: 1 row returned but total claims 999
-    truncated = b'{"data":[{"playerId":1}],"total":999}'
+    # Pathological skater/summary: single row repeated on every page fetch while total=999.
+    repeated = b'{"data":[{"playerId":1}],"total":999}'
 
     put = FakePut()
     fetch_fn = _make_fetch(
@@ -536,21 +541,25 @@ def test_stats_rest_truncated_marks_manifest_error(monkeypatch: pytest.MonkeyPat
             "gamecenter/": b'{"ok": true}',
             "skater/bios": b'{"data":[],"total":0}',
             "goalie/bios": b'{"data":[],"total":0}',
-            "skater/summary": truncated,
+            "skater/summary": repeated,
             "skater/realtime": b'{"data":[],"total":0}',
             "skater/faceoffpercentages": b'{"data":[],"total":0}',
             "team/summary": b'{"data":[],"total":0}',
-            "gameTypeId%3D2+and+nationalityCode%3D%22FIN%22": b'{"data":[],"total":0}',
+            "goalie/summary": b'{"data":[],"total":0}',
         }
     )
     with pytest.raises(RuntimeError, match="errored requests"):
         handler({"date": "2026-10-01"}, None, put=put, now=lambda: FIXED_NOW, fetch_fn=fetch_fn)
 
     manifest = next(json.loads(c[1]) for c in put.calls if c[0].endswith("_manifest.json"))
-    summary_row = next(
-        r for r in manifest["requests"] if r["slug"].startswith("skater-summary-TBL")
-    )
-    assert "total=999" in (summary_row["error"] or "")
+    # Three reports share the `skater/summary` path (TBL, FIN, FIN-rookies) and all three
+    # hit the pathological stub → each one records an overlap on its page 1 fetch.
+    overlap_rows = [
+        r for r in manifest["requests"] if r.get("error") and "StatsRestPageOverlap" in r["error"]
+    ]
+    assert len(overlap_rows) >= 1
+    tbl_overlap = next(r for r in overlap_rows if r["slug"] == "skater-summary-TBL__20262027__p1")
+    assert "playerId=1" in tbl_overlap["error"]
 
     keys = [c[0] for c in put.calls]
     assert "data/kiekkokeskus/bolts.json" not in keys
@@ -578,7 +587,7 @@ def _happy_fetch_fn(sched_body: bytes, st_body: bytes, box_body: bytes) -> Any:
             "skater/realtime": b'{"data":[],"total":0}',
             "skater/faceoffpercentages": b'{"data":[],"total":0}',
             "team/summary": b'{"data":[],"total":0}',
-            "gameTypeId%3D2+and+nationalityCode%3D%22FIN%22": b'{"data":[],"total":0}',
+            "goalie/summary": b'{"data":[],"total":0}',
         }
     )
 
@@ -705,3 +714,108 @@ def test_series_phase_prefix_hit_on_bak_treated_as_absent() -> None:
     assert result["status"] == "ok"
     # Series.json still written — built from scratch.
     assert any(c[0] == key for c in put.calls)
+
+
+# --- init-11 (ADR-044) paging + 400 body ------------------------------------
+
+
+def test_stats_rest_pagination_with_total_150(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ADR-044: a report with total=150 triggers a page-1 fetch and merges to 150 rows."""
+    import json as _json
+
+    sched_body = _load_fixture("schedule__2026-10-01__2026-10-03.json.gz")
+    st_body = _load_fixture("standings__2026-10-01__2026-10-03.json.gz")
+    stub = _CLUB_SCHEDULE_STUB_2026_10_01
+
+    # Page 0: 100 rows + total=150. Page 1: 50 different rows + total=150.
+    # Use playerId that doesn't overlap between pages so dedupe passes.
+    p0_rows = [{"playerId": pid} for pid in range(1, 101)]
+    p1_rows = [{"playerId": pid} for pid in range(101, 151)]
+    page0 = _json.dumps({"data": p0_rows, "total": 150}).encode()
+    page1 = _json.dumps({"data": p1_rows, "total": 150}).encode()
+
+    # Minimal fetch fake that returns page 0 vs page 1 based on start=100 in URL.
+    def fetch_fn(url: str, **_: Any) -> FakeFetchResult:
+        if "schedule/2026-10-01" in url:
+            return FakeFetchResult(sched_body, url)
+        if "standings/2026-10-01" in url:
+            return FakeFetchResult(st_body, url)
+        if "club-schedule-season/TBL" in url:
+            return FakeFetchResult(stub, url)
+        if "club-stats/TBL" in url or "club-stats/" in url:
+            return FakeFetchResult(b'{"ok": true}', url)
+        if "gamecenter/" in url:
+            return FakeFetchResult(b'{"ok": true}', url)
+        if "/skater/summary" in url and "franchiseId=31" in url:
+            body = page1 if "start=100" in url else page0
+            return FakeFetchResult(body, url)
+        # Everything else (FIN, bios, other reports): empty.
+        return FakeFetchResult(b'{"data":[],"total":0}', url)
+
+    put = FakePut()
+    s3, stubber = _s3_series_absent()
+    with stubber:
+        handler(
+            {"date": "2026-10-01"},
+            None,
+            put=put,
+            now=lambda: FIXED_NOW,
+            fetch_fn=fetch_fn,
+            s3=s3,
+        )
+
+    # Two raw gz writes for skater-summary-TBL: p0 and p1 (slug has __p1 suffix).
+    raw_slugs = [
+        c[0].split("/")[-1].removesuffix(".json.gz")
+        for c in put.calls
+        if "/raw/" in c[0] and "skater-summary-TBL" in c[0]
+    ]
+    assert "skater-summary-TBL__20262027" in raw_slugs
+    assert "skater-summary-TBL__20262027__p1" in raw_slugs
+
+    # bolts.json was built, so the merged payload (150 rows) made it through to the builder.
+    assert any(c[0] == "data/kiekkokeskus/bolts.json" for c in put.calls)
+
+
+def test_stats_rest_400_body_in_manifest_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ADR-044: a 400 from stats REST carries the body text into the manifest error."""
+    sched_body = _load_fixture("schedule__2026-10-01__2026-10-03.json.gz")
+    st_body = _load_fixture("standings__2026-10-01__2026-10-03.json.gz")
+    stub = _CLUB_SCHEDULE_STUB_2026_10_01
+
+    from kiekkokeskus.nhl import FetchError
+
+    def fetch_fn(url: str, **_: Any) -> FakeFetchResult:
+        if "schedule/2026-10-01" in url:
+            return FakeFetchResult(sched_body, url)
+        if "standings/2026-10-01" in url:
+            return FakeFetchResult(st_body, url)
+        if "club-schedule-season/TBL" in url:
+            return FakeFetchResult(stub, url)
+        if "club-stats/TBL" in url or "club-stats/" in url:
+            return FakeFetchResult(b'{"ok": true}', url)
+        if "gamecenter/" in url:
+            return FakeFetchResult(b'{"ok": true}', url)
+        if "/skater/summary" in url and "franchiseId=31" in url:
+            # First stats REST call: raise FetchError carrying the 400 body.
+            raise FetchError(
+                "non-retryable 400 for https://... "
+                'body=\'{"message":"Unsupported request (TEAM)"}\''
+            )
+        return FakeFetchResult(b'{"data":[],"total":0}', url)
+
+    put = FakePut()
+    s3, stubber = _s3_series_absent()
+    with stubber, pytest.raises(RuntimeError, match="errored requests"):
+        handler(
+            {"date": "2026-10-01"},
+            None,
+            put=put,
+            now=lambda: FIXED_NOW,
+            fetch_fn=fetch_fn,
+            s3=s3,
+        )
+
+    manifest = next(json.loads(c[1]) for c in put.calls if c[0].endswith("_manifest.json"))
+    errored = [r for r in manifest["requests"] if r.get("error")]
+    assert any("Unsupported request (TEAM)" in r["error"] for r in errored)
