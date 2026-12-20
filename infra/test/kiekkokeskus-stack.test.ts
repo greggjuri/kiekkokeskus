@@ -63,6 +63,13 @@ describe('KiekkokeskusStack', () => {
     }));
   });
 
+  test('errors alarm has a debug-hint description (ADR-044)', () => {
+    t.hasResourceProperties('AWS::CloudWatch::Alarm', Match.objectLike({
+      AlarmName: 'kiekkokeskus-collector-errors',
+      AlarmDescription: Match.stringLikeRegexp('_manifest.json'),
+    }));
+  });
+
   test('missed-run alarm on AWS/Lambda Invocations, treat-missing-as-breaching', () => {
     t.hasResourceProperties('AWS::CloudWatch::Alarm', Match.objectLike({
       AlarmName: 'kiekkokeskus-collector-missed',

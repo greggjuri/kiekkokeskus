@@ -107,6 +107,9 @@ export class KiekkokeskusStack extends cdk.Stack {
 
     const errorsAlarm = new cloudwatch.Alarm(this, 'CollectorErrorsAlarm', {
       alarmName: 'kiekkokeskus-collector-errors',
+      // ADR-044 (P1.2): the email body shows this; it names the first debug check.
+      alarmDescription:
+        'Collector run raised an exception. First check: data/kiekkokeskus/raw/{date}/_manifest.json for errored requests (ADR-032).',
       metric: collector.metricErrors({ period: cdk.Duration.minutes(5), statistic: 'Sum' }),
       threshold: 1,
       evaluationPeriods: 1,
