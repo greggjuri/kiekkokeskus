@@ -1,10 +1,14 @@
 // Hand-rolled SVG pace chart (ADR-043). Two exports:
 //
-//   paceGeometry(points, { width, height, lang }) → geometry object
-//      Pure. Tested in Node with no DOM.
+//   paceGeometry(points, { width, height, lang, labelWidth }) → geometry object
+//      Pure. Tested in Node with no DOM. labelWidth (optional) widens the right padding
+//      so a long end-label (e.g. FI "Pudotuspeliviiva") isn't clipped. Default keeps the
+//      existing 110px padding so existing tests still hold.
 //
-//   renderPaceChart(root, { geometry, lang, strings, cutTeam })
-//      Thin DOM renderer. The Chrome manual pass covers it.
+//   renderPaceChart(root, { points, width, height, lang, strings })
+//      Thin DOM renderer. Does a two-pass render: a measurement pass to find the widest
+//      end-label line via getComputedTextLength(), then rebuilds geometry with that
+//      labelWidth and draws the final chart.
 //
 // Geometry notes:
 // - X axis: date range from points[0].date to points[points.length-1].date (ISO strings
@@ -17,12 +21,18 @@
 //   path breaks there — the renderer emits "M" to resume at the next non-null point. No
 //   NaN ever lands in the `d` string.
 // - End labels use the LAST non-null value for the cut line (so a mid-season null day
-//   doesn't drop the label off the right edge).
+//   doesn't drop the label off the right edge). The cut label stacks on two lines ({name}
+//   + "({team})"); its second line sits below the first when the cut line ends below
+//   Tampa, above the first otherwise. When the two labels end within one line-height of
+//   each other, both are nudged apart so the stacked lines don't overlap Tampa's label.
 
 const PADDING_LEFT = 40;
-const PADDING_RIGHT = 110; // room for end labels
+const PADDING_RIGHT = 110; // default right padding; overridden by labelWidth + margin
 const PADDING_TOP = 16;
 const PADDING_BOTTOM = 28;
+const LABEL_FONT_SIZE = 12;
+const LABEL_LINE_HEIGHT = LABEL_FONT_SIZE * 1.2; // 14.4 px — SVG dy="1.2em" equivalent
+const LABEL_RIGHT_MARGIN = 12; // gap between plot edge and left of end labels
 
 function parseUtcNoon(iso) {
   // Same convention as format.date — ISO 'YYYY-MM-DD' as UTC noon so no DST shift.
@@ -61,7 +71,10 @@ function monthStartTicks(firstDate, lastDate, xScale, lang) {
   return ticks;
 }
 
-export function paceGeometry(points, { width = 600, height = 240, lang = "en" } = {}) {
+export function paceGeometry(
+  points,
+  { width = 600, height = 240, lang = "en", labelWidth = null } = {},
+) {
   if (!Array.isArray(points) || points.length === 0) {
     return null;
   }
@@ -72,7 +85,11 @@ export function paceGeometry(points, { width = 600, height = 240, lang = "en" } 
   // X-domain: single-day inputs degenerate to a vertical line — give them a 1-unit span.
   const xDomain = Math.max(1, lastDate - firstDate);
   const plotLeft = PADDING_LEFT;
-  const plotRight = width - PADDING_RIGHT;
+  // labelWidth is the measured width of the widest end-label line (TBL, or either of the
+  // two cut-label lines). Add a fixed 12px breathing room between plot and label.
+  // Falling back to the historical 110px keeps the pure-geometry tests' expectations.
+  const rightPadding = labelWidth != null ? labelWidth + LABEL_RIGHT_MARGIN : PADDING_RIGHT;
+  const plotRight = width - rightPadding;
   const plotWidth = plotRight - plotLeft;
   const xScale = (d) => plotLeft + (plotWidth * (d - firstDate)) / xDomain;
 
@@ -145,6 +162,36 @@ export function paceGeometry(points, { width = 600, height = 240, lang = "en" } 
         }
       : null;
 
+  // Collision-adjusted label Y positions. The cut label is two lines; the second line
+  // stacks AWAY from the TBL label (down if cut ends below TBL, up if above). When the
+  // two end points are within one line-height, nudge both apart so the stacked cut
+  // second line doesn't overlap TBL's single-line label.
+  if (tblEnd != null && cutEnd != null) {
+    const gap = cutEnd.y - tblEnd.y; // positive → cut below tbl
+    cutEnd.lineOffsetEm = gap >= 0 ? 1.2 : -1.2;
+    let tblLabelY = tblEnd.y;
+    let cutLabelY1 = cutEnd.y;
+    const gapAbs = Math.abs(gap);
+    if (gapAbs < LABEL_LINE_HEIGHT) {
+      const nudge = (LABEL_LINE_HEIGHT - gapAbs) / 2;
+      if (gap >= 0) {
+        tblLabelY -= nudge;
+        cutLabelY1 += nudge;
+      } else {
+        tblLabelY += nudge;
+        cutLabelY1 -= nudge;
+      }
+    }
+    tblEnd.labelY = tblLabelY;
+    cutEnd.labelY1 = cutLabelY1;
+  } else {
+    if (tblEnd != null) tblEnd.labelY = tblEnd.y;
+    if (cutEnd != null) {
+      cutEnd.labelY1 = cutEnd.y;
+      cutEnd.lineOffsetEm = 1.2; // stack down by default when no TBL to collide with
+    }
+  }
+
   // Y ticks: 0, step, 2*step, ... yAxisTop.
   const yTicks = [];
   for (let v = 0; v <= yAxisTop; v += step) {
@@ -179,12 +226,8 @@ function svgEl(name, attrs = {}, text) {
   return el;
 }
 
-export function renderPaceChart(root, { geometry, lang, strings }) {
-  root.innerHTML = "";
-  if (!geometry) return;
-  const { width, height, plot, tbl, cut, xTicks, yTicks } = geometry;
-
-  const svg = svgEl("svg", {
+function buildSvg(width, height, strings) {
+  return svgEl("svg", {
     viewBox: `0 0 ${width} ${height}`,
     preserveAspectRatio: "none",
     width: "100%",
@@ -192,6 +235,63 @@ export function renderPaceChart(root, { geometry, lang, strings }) {
     role: "img",
     "aria-label": strings?.summary ?? "",
   });
+}
+
+function appendEndLabels(svg, geometry, strings) {
+  const { plot, tbl, cut } = geometry;
+  const labelX = plot.right + 6;
+  let tblText = null;
+  let cutText = null;
+  let cutLine1 = null;
+  let cutLine2 = null;
+  if (tbl.end) {
+    tblText = svgEl(
+      "text",
+      {
+        x: labelX,
+        y: ((tbl.end.labelY ?? tbl.end.y) + 4).toFixed(2),
+        "font-size": String(LABEL_FONT_SIZE),
+        fill: "var(--kk-text)",
+      },
+      strings?.tblLabel ?? "",
+    );
+    svg.appendChild(tblText);
+  }
+  if (cut.end) {
+    cutText = svgEl("text", {
+      x: labelX,
+      y: ((cut.end.labelY1 ?? cut.end.y) + 4).toFixed(2),
+      "font-size": String(LABEL_FONT_SIZE),
+      fill: "var(--kk-muted)",
+    });
+    cutLine1 = svgEl("tspan", { x: labelX }, strings?.cutLabelName ?? strings?.cutLabel ?? "");
+    cutLine2 = svgEl(
+      "tspan",
+      { x: labelX, dy: `${cut.end.lineOffsetEm ?? 1.2}em` },
+      strings?.cutLabelTeam ?? "",
+    );
+    cutText.append(cutLine1, cutLine2);
+    svg.appendChild(cutText);
+  }
+  return { tblText, cutLine1, cutLine2 };
+}
+
+function measureLabelWidth(labels) {
+  let max = 0;
+  for (const el of [labels.tblText, labels.cutLine1, labels.cutLine2]) {
+    if (el == null) continue;
+    try {
+      const w = el.getComputedTextLength?.() ?? 0;
+      if (w > max) max = w;
+    } catch {
+      // Node/jsdom may lack SVG text metrics; fall through to the default padding.
+    }
+  }
+  return max;
+}
+
+function drawChart(svg, geometry, strings) {
+  const { plot, tbl, cut, xTicks, yTicks } = geometry;
 
   // Grid lines + y labels
   for (const yt of yTicks) {
@@ -272,36 +372,37 @@ export function renderPaceChart(root, { geometry, lang, strings }) {
     );
   }
 
-  // End labels
-  if (tbl.end) {
-    svg.appendChild(
-      svgEl(
-        "text",
-        {
-          x: plot.right + 6,
-          y: (tbl.end.y + 4).toFixed(2),
-          "font-size": "12",
-          fill: "var(--kk-text)",
-        },
-        strings?.tblLabel ?? "",
-      ),
-    );
-  }
-  if (cut.end) {
-    svg.appendChild(
-      svgEl(
-        "text",
-        {
-          x: plot.right + 6,
-          y: (cut.end.y + 4).toFixed(2),
-          "font-size": "12",
-          fill: "var(--kk-muted)",
-        },
-        strings?.cutLabel ?? "",
-      ),
-    );
-  }
+  // End labels (TBL single-line, cut two-tspan — second line stacks per lineOffsetEm).
+  appendEndLabels(svg, geometry, strings);
+}
 
+export function renderPaceChart(root, { points, width = 600, height = 240, lang, strings }) {
+  root.innerHTML = "";
+  if (!Array.isArray(points) || points.length === 0) return;
+
+  // Pass 1 — measurement. Build geometry at the default labelWidth, append the SVG to
+  // the DOM with ONLY the end-label text (no paths yet, no grid), measure the widest
+  // tspan via getComputedTextLength, then compute the final labelWidth.
+  const measureSvg = buildSvg(width, height, strings);
+  root.appendChild(measureSvg);
+  const probeGeom = paceGeometry(points, { width, height, lang });
+  if (probeGeom == null) {
+    root.innerHTML = "";
+    return;
+  }
+  const labels = appendEndLabels(measureSvg, probeGeom, strings);
+  const measured = measureLabelWidth(labels);
+
+  // Rebuild geometry with the measured labelWidth; clamp to the existing 110 default so
+  // short labels (e.g. EN "Tampa Bay" at ~55px) don't shrink the plot area unnecessarily.
+  const labelWidth = measured > 0 ? Math.max(measured, PADDING_RIGHT - LABEL_RIGHT_MARGIN) : null;
+  root.innerHTML = "";
+  const finalGeom = paceGeometry(points, { width, height, lang, labelWidth });
+  if (finalGeom == null) return;
+
+  // Pass 2 — final render.
+  const svg = buildSvg(width, height, strings);
+  drawChart(svg, finalGeom, strings);
   root.appendChild(svg);
   // Expose language for CSS media queries that react to below-600px label shrink.
   root.setAttribute("data-lang", lang);

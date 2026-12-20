@@ -109,3 +109,85 @@ test("paceGeometry step path has H and V commands between points", () => {
   assert.ok(g.tbl.d.includes("H"));
   assert.ok(g.tbl.d.includes("V"));
 });
+
+
+// --- fix(09): FI cut label clipping + labelWidth parameter ------------------
+
+test("paceGeometry labelWidth widens right padding: plot.right == width - labelWidth - 12", () => {
+  const points = synthPoints();
+  const width = 600;
+  const g = paceGeometry(points, { width, height: 240, lang: "en", labelWidth: 150 });
+  assert.equal(g.plot.right, width - 150 - 12);
+});
+
+test("paceGeometry labelWidth default keeps today's 110px right padding", () => {
+  const points = synthPoints();
+  const width = 600;
+  const g = paceGeometry(points, { width, height: 240, lang: "en" });
+  // Historical PADDING_RIGHT = 110; existing tests depend on this default.
+  assert.equal(g.plot.right, width - 110);
+});
+
+test("paceGeometry cut end gets labelY1 and lineOffsetEm", () => {
+  const points = synthPoints();
+  const g = paceGeometry(points);
+  assert.ok(typeof g.cut.end.labelY1 === "number");
+  assert.ok(typeof g.cut.end.lineOffsetEm === "number");
+  assert.ok(typeof g.tbl.end.labelY === "number");
+});
+
+test("paceGeometry cut ending above Tampa → lineOffsetEm is negative (stack up)", () => {
+  // Build a point set where the last cut point is HIGHER on the chart than TBL's last.
+  // Chart y-axis goes down → a HIGHER y pixel means a LOWER value.
+  // Cut above Tampa in pixel coords = cut.end.y < tbl.end.y, which means cutPts > pts
+  // (since yScale inverts). Make cut end at 10 pts and TBL end at 2 pts.
+  const points = [
+    { date: "2026-10-01", gp: 1, pts: 1, cutTeam: "WSH", cutGp: 1, cutPts: 5 },
+    { date: "2026-10-02", gp: 1, pts: 2, cutTeam: "WSH", cutGp: 2, cutPts: 10 },
+  ];
+  const g = paceGeometry(points);
+  // Sanity: cut.end.y pixels are smaller (= higher on screen) than tbl.end.y.
+  assert.ok(g.cut.end.y < g.tbl.end.y, `cut.end.y=${g.cut.end.y} tbl.end.y=${g.tbl.end.y}`);
+  assert.ok(g.cut.end.lineOffsetEm < 0, `expected negative, got ${g.cut.end.lineOffsetEm}`);
+});
+
+test("paceGeometry cut ending below Tampa → lineOffsetEm is positive (stack down)", () => {
+  const points = [
+    { date: "2026-10-01", gp: 1, pts: 5, cutTeam: "WSH", cutGp: 1, cutPts: 1 },
+    { date: "2026-10-02", gp: 1, pts: 10, cutTeam: "WSH", cutGp: 2, cutPts: 2 },
+  ];
+  const g = paceGeometry(points);
+  assert.ok(g.cut.end.y > g.tbl.end.y);
+  assert.ok(g.cut.end.lineOffsetEm > 0);
+});
+
+test("paceGeometry end values within 1 point → labels nudged apart", () => {
+  // Pack 30 points to drive yAxisTop to 30 (step 10) so 1 pt ≈ 6.5 px (< line-height 14.4).
+  // Last point: tbl=29, cut=28 → raw gap ≈ 6.5 px, which must be nudged to ≥ 14.4.
+  const points = Array.from({ length: 30 }, (_, i) => ({
+    date: `2026-11-${String(i + 1).padStart(2, "0")}`,
+    gp: i + 1,
+    pts: i,
+    cutTeam: "WSH",
+    cutGp: i + 1,
+    cutPts: Math.max(0, i - 1),
+  }));
+  const g = paceGeometry(points);
+  const rawGap = Math.abs(g.cut.end.y - g.tbl.end.y);
+  assert.ok(rawGap < 14.4, `raw gap should be < line-height, got ${rawGap}`);
+  const nudgedGap = Math.abs(g.cut.end.labelY1 - g.tbl.end.labelY);
+  assert.ok(nudgedGap >= 14.4 - 0.01, `nudged gap ${nudgedGap} must be >= 14.4`);
+});
+
+test("paceGeometry no TBL end → cut.end.labelY1 falls back to y, offset positive", () => {
+  // TBL path never has a non-null pts → tblEnd is null; cutEnd should still get sensible
+  // label positions.
+  const points = [
+    { date: "2026-10-01", gp: 0, pts: null, cutTeam: "WSH", cutGp: 1, cutPts: 2 },
+    { date: "2026-10-02", gp: 0, pts: null, cutTeam: "WSH", cutGp: 2, cutPts: 3 },
+  ];
+  const g = paceGeometry(points);
+  assert.equal(g.tbl.end, null);
+  assert.ok(typeof g.cut.end.labelY1 === "number");
+  assert.equal(g.cut.end.lineOffsetEm, 1.2);
+});

@@ -389,6 +389,22 @@ test("paceView: ok state returns points + localized strings", () => {
   assert.ok(v.strings.summary.includes("Tampa Bay"));
 });
 
+test("paceView EN: cut label splits into name + team parts for two-line rendering", () => {
+  const data = { ...GOLDEN, standing: { ...GOLDEN.standing, gp: 5, pts: 8 } };
+  const v = paceView(data, mkSeries(mkPoints(5)), "en");
+  assert.equal(v.strings.cutLabelName, "Playoff line");
+  assert.equal(v.strings.cutLabelTeam, "(WSH)");
+  // Combined form stays available for backwards compatibility / aria fallbacks.
+  assert.equal(v.strings.cutLabel, "Playoff line (WSH)");
+});
+
+test("paceView FI: cut label splits with the full Finnish word on line 1", () => {
+  const data = { ...GOLDEN, standing: { ...GOLDEN.standing, gp: 5, pts: 8 } };
+  const v = paceView(data, mkSeries(mkPoints(5)), "fi");
+  assert.equal(v.strings.cutLabelName, "Pudotuspeliviiva");
+  assert.equal(v.strings.cutLabelTeam, "(WSH)");
+});
+
 test("paceView: null cutTeam on tail → cutLabel falls back to the last non-null", () => {
   const points = mkPoints(5);
   points[points.length - 1] = { ...points[points.length - 1], cutTeam: null, cutPts: null };

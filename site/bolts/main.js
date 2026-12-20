@@ -7,7 +7,7 @@ import { SKATER_COLUMNS, GOALIE_COLUMNS } from "/kiekkokeskus/columns.js";
 import { t } from "/kiekkokeskus/i18n.js";
 import { season } from "/kiekkokeskus/format.js";
 import { mountPage } from "/kiekkokeskus/page.js";
-import { paceGeometry, renderPaceChart } from "/kiekkokeskus/chart.js";
+import { renderPaceChart } from "/kiekkokeskus/chart.js";
 import { boltsView, paceView } from "./view.js";
 import { loadSeriesOnce } from "./series.js";
 
@@ -156,10 +156,17 @@ function renderPaceSection({ data, seriesValue, lang, slots }) {
     return;
   }
   // ok — draw the chart. Width is a layout approximation; the SVG scales with viewBox.
+  // renderPaceChart owns the measure → geometry → draw two-pass so FI's longer cut label
+  // ("Pudotuspeliviiva") isn't clipped by the historical 110px padding.
   const width = slots.paceChart.clientWidth || 600;
   const height = slots.paceChart.clientHeight || 240;
-  const geometry = paceGeometry(v.points, { width, height, lang });
-  renderPaceChart(slots.paceChart, { geometry, lang, strings: v.strings });
+  renderPaceChart(slots.paceChart, {
+    points: v.points,
+    width,
+    height,
+    lang,
+    strings: v.strings,
+  });
 }
 
 const controller = await mountPage({

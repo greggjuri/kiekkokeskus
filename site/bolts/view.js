@@ -205,6 +205,13 @@ export function paceView(data, series, lang) {
     cutTeam != null
       ? t("pace.cutLabel", { team: cutTeam }, lang)
       : t("pace.cutLabel", { team: "—" }, lang);
+  // Split "Playoff line (WSH)" / "Pudotuspeliviiva (WSH)" into two lines so the chart's
+  // end label stacks instead of being clipped at the right edge (FI is long enough to
+  // trigger the clip at 110px padding). Both locales share the "<name> ({team})" shape
+  // so a lastIndexOf(" (") split is safe.
+  const splitIdx = cutLabel.lastIndexOf(" (");
+  const cutLabelName = splitIdx > 0 ? cutLabel.slice(0, splitIdx) : cutLabel;
+  const cutLabelTeam = splitIdx > 0 ? cutLabel.slice(splitIdx + 1) : "";
 
   const summary = t(
     "pace.summary",
@@ -221,6 +228,6 @@ export function paceView(data, series, lang) {
     projection,
     state: "ok",
     points,
-    strings: { tblLabel, cutLabel, summary },
+    strings: { tblLabel, cutLabel, cutLabelName, cutLabelTeam, summary },
   };
 }
