@@ -2,7 +2,7 @@
 
 **Created**: 2026-12-19
 **Initial**: `initials/init-11-stats-rest-canonical.md`
-**Status**: Ready
+**Status**: Complete (2026-12-20)
 **ADRs relied on**: ADR-003, 008, 015, 029, 033, 034, 035, 037
 **New ADRs this PRP will add**: **ADR-044** in `docs/DECISIONS-DATA.md` (stats REST canonical
 query form; supersedes the request shapes in ADR-035 and ADR-037). The init draft called it

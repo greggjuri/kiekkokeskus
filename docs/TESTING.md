@@ -224,6 +224,29 @@ Each row is at least one test. Add a row when DECISIONS-DATA gains an ADR.
 | 043 | 5 page | preview reject bad season | season `..`, `2026`, `abcdefgh`, `202620271` | resolver returns `None` (no path traversal) |
 | 043 | 5 page | preview --break series | `transform("series.json", ..., break_="series")` | `schemaVersion → 999` |
 
+#### init-11 additions (ADR-044: stats REST canonical query form)
+
+| ADR | Layer | Gotcha | Input | Assert |
+|---|---|---|---|---|
+| 044 | 1 fetch | canonical URL byte-match | `url_stats_rest(skater/summary, franchiseId=31, SORT_POINTS, season=20262027)` | output byte-equal to the init's reference URL |
+| 044 | 1 fetch | term order | terms passed `{nationalityCode, gameTypeId, franchiseId}` | emitted alphabetically: franchiseId < gameTypeId < nationalityCode < seasonId |
+| 044 | 1 fetch | encoding | `terms={"franchiseId": 31, "nationalityCode": "FIN"}` | `%20` not `+`; `%3C=` and `%3E=`; `%22FIN%22` |
+| 044 | 1 fetch | quoted rookie | `terms={"isRookie": "1"}` (str) | `isRookie=%221%22` (not `isRookie=1`) |
+| 044 | 1 fetch | bare int | `terms={"franchiseId": 31}` | `franchiseId=31` (no quotes) |
+| 044 | 1 fetch | season range | `season="20262027"` | `seasonId%3C=20262027%20and%20seasonId%3E=20262027`; bare `seasonId=X` absent |
+| 044 | 1 fetch | limit cap | `limit=200` | `ValueError` |
+| 044 | 1 fetch | param order | any call | positions of `isAggregate, isGame, sort, start, limit, cayenneExp` are strictly ascending |
+| 044 | 1 fetch | goalie 3-key sort | `SORT_GOALIE` | `[wins DESC, savePct DESC, playerId ASC]` (not 2-key — 2-key returns 400 SORT) |
+| 044 | 1 fetch | sort tiebreaker | every sort constant | contains `playerId` or `teamId` in rendered URL |
+| 044 | 1 fetch | 400 body in error | opener raises `HTTPError` with body `{"message":"Unsupported request (TEAM)"}` | `FetchError` message contains `Unsupported request (TEAM)`; body ≤ 200 chars |
+| 044 | 2 shape-parity | key set stable | Oct-10 vs Dec-20 pair, each report | same top-level keys per row (allowlisted drops in `KNOWN_DROPPED_FIELDS`) |
+| 044 | 2 shape-parity | type stable | same | same observed Python types per shared key |
+| 044 | 2 shape-parity | TBL rows all TBL | Dec-20 franchiseId=31 fixture | every row `teamAbbrevs == "TBL"` |
+| 044 | 3 handler | stats REST paging | synthetic `__total-150`, non-overlapping playerIds | 2 fetches; slugs `…__{season}` and `…__{season}__p1`; merged payload has 150 rows |
+| 044 | 3 handler | cross-page dedupe | same `playerId` on page 0 and page 1 | `StatsRestPageOverlap` in manifest row; run fails |
+| 044 | 3 handler | 400 body in manifest | fake fetch raises `FetchError` carrying `Unsupported request (TEAM)` | manifest row `error` contains that string |
+| 044 | 4 infra | alarm description | synth stack | `CollectorErrorsAlarm.AlarmDescription` contains `_manifest.json` |
+
 ### Date and Time Boundaries
 Logic takes "now" as a parameter and never reads the clock (CLAUDE.md conventions). Test:
 - "Yesterday" in ET when the run time is just after midnight UTC, which is still the previous day

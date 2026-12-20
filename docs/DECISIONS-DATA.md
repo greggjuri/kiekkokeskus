@@ -441,6 +441,103 @@ site/bolts/view.js (`divisionLeadTile`), ADR-036
 
 ---
 
+## ADR-044: Stats REST requests use NHL.com's canonical query form
+
+**Date**: 2026-12-20 · **Status**: Accepted · **supersedes the request shapes in ADR-035 and
+ADR-037** (field semantics in those ADRs still hold)
+
+### Context
+On 2026-12-17 `api.nhle.com/stats/rest` began rejecting every query not shaped like
+NHL.com's own stats pages send, with `400 {"message":"Unsupported request (X)"}` where
+X ∈ {`SEASON`, `TEAM`, `GAME_TYPE`, `CANONICAL_ORDER`, `PAGINATION`, `PARAM`, `SORT`, `VALUE`}.
+Our 12 stats REST URLs were byte-identical to the ones that returned 200 on 2026-12-16. The
+collector's three scheduled runs on 2026-12-17/18/19 all failed; `bolts.json`,
+`leijonat.json`, and `history/20262027/series.json` were stale at `dataDate 2026-12-15` until
+this ADR's hotfix landed on 2026-12-20. `api-web.nhle.com` endpoints were unaffected.
+
+### Decision
+Every stats REST request goes through one builder (`nhl.url_stats_rest`) that emits
+NHL.com's canonical form:
+
+1. **Params in exactly this order**:
+   `isAggregate=false&isGame=false&sort=<json>&start=<n>&limit=<n>&cayenneExp=<expr>`.
+   Omitting `sort` returns `400 PARAM`.
+2. **`limit` ≤ 100.** 100 is fine; 101+ returns `400 PAGINATION`. Page with `start`.
+3. **Season as a range**: `seasonId<=X and seasonId>=X`. Bare `seasonId=X` returns `400 SEASON`.
+4. **`gameTypeId=2` on every report**, bios included. Absent returns `400 GAME_TYPE`.
+5. **Tampa is `franchiseId=31`.** `teamAbbrevs="TBL"` returns `400 TEAM`.
+   `franchiseId=31` returned 29 rows on 2026-12-20, all `teamAbbrevs == "TBL"` (verified).
+6. **Filter terms in alphabetical order** by key: `franchiseId`, `gameTypeId`, `isRookie`,
+   `nationalityCode`, then the `seasonId<=`/`seasonId>=` range. Any other order returns
+   `400 CANONICAL_ORDER`.
+7. **`isRookie="1"` (quoted).** Bare `isRookie=1` returns `400 VALUE`.
+8. **Whitelisted `sort` per report**, every one with a `playerId` or `teamId` tiebreaker:
+   - skater summary / realtime / faceoffpercentages: `[<stat> DESC, playerId ASC]`
+     (`points`, `hits`, `totalFaceoffs`)
+   - goalie summary + rookies: `[wins DESC, savePct DESC, playerId ASC]` —
+     three-key. The 2-key `[wins DESC, savePct DESC]` form returns `400 SORT` (verified
+     2026-12-19; PRP-11 review caught the init draft's 2-key suggestion).
+   - skater bios: `[lastName ASC_CI, skaterFullName ASC_CI, playerId ASC]`
+   - goalie bios: `[lastName ASC_CI, goalieFullName ASC_CI, playerId ASC]`
+   - team summary: `[points DESC, teamId ASC]`
+9. **Exact percent-encoding** (match NHL.com byte-for-byte): space → `%20` (NOT `+`),
+   `<`→`%3C`, `>`→`%3E`, `"`→`%22`, `[`→`%5B`, `]`→`%5D`, `{`→`%7B`, `}`→`%7D`. `=`, `:`, `,`
+   stay unencoded inside `sort` and `cayenneExp`. `urllib.parse.urlencode` defaults to `+`
+   for space, which the API now rejects as `PARAM`.
+
+### Read existence check for `/history/*` was already right (ADR-042) — no change.
+
+### 400 bodies in the manifest
+`nhl.fetch` reads the response body in the non-retryable HTTPError arm, truncates to 200
+chars, and appends `body={snippet!r}` to the `FetchError`. The handler records the message
+in `manifest.requests[].error`, so future outages will name what was rejected
+(`Unsupported request (X)`) in the audit trail instead of just `400`.
+
+### Pagination
+All 12 reports paginate via `fetch_helpers.paginate_stats_rest(...)`. `limit=100` per page,
+up to 10 pages. Dedupes on `playerId` (`teamId` for `team/summary`) across pages and fails
+loudly on a cross-page collision (`StatsRestPageOverlap`) — same posture as
+`BiosDuplicateError` (ADR-011). A collision happens when live data shifts between page
+fetches (e.g. a game finishing mid-run re-ranks by `points`).
+
+### Observed drift between Oct-10 and Dec-20
+Shape-parity test `tests/test_stats_rest_shape_parity.py` found one real field drop:
+`currentTeamName` disappeared from `skater/bios` rows (30/30 Oct-10 → 0/39 Dec-20). No
+parser or builder consumes it (`grep -r currentTeamName src/ tests/` is empty). Listed in
+`KNOWN_DROPPED_FIELDS` to keep the test green without masking future real renames. No other
+fields changed.
+
+### Open items
+- **Traded-player behavior on `franchiseId=31`** — unverified. A Finn traded in mid-season
+  could put a row with a non-TBL `teamAbbrevs` in a `franchiseId=31` response, the same
+  shape as the ADR-035 `teamAbbrevs` Known Issue. Re-verify at the first such trade.
+- **Lost snapshots** `history/2026-12-16/`, `2026-12-17/`, `2026-12-18/` are not
+  backfillable — the player-stat endpoints that feed those snapshots have no dated form.
+  The series file (gap-filled from dated standings) is complete.
+
+### Consequences
+**Positive**: the manifest now names what the API rejected; one builder owns the request
+shape; the shape-parity test catches NHL field renames before deploy.
+**Negative**: the NHL can tighten this again without notice. If it keeps happening, a
+follow-up spec can move these fields to `api-web` endpoints (out of scope here).
+
+### Verified live
+- Reference URL + all 12 reports returned 200 on 2026-12-19 and again on 2026-12-20.
+- All four 400 rejection classes (`SEASON`/`TEAM`/`CANONICAL_ORDER`/`PAGINATION`)
+  reproduce with crafted broken URLs; bodies captured as fixtures.
+- Manual Lambda invoke 2026-12-20 05:19Z: `rawCount: 50`, `built: [bolts, leijonat]`,
+  series `gapFilled: 3, points: 80`, smoke green including the series block.
+
+### References
+initials/init-11-stats-rest-canonical.md, prps/prp-11-stats-rest-canonical.md,
+src/kiekkokeskus/nhl.py (`url_stats_rest`, sort constants, `TBL_FRANCHISE_ID = 31`),
+src/kiekkokeskus/fetch_helpers.py (`paginate_stats_rest`, `StatsRestPageOverlap`),
+src/kiekkokeskus/handler.py, infra/lib/kiekkokeskus-stack.ts (alarm description),
+tests/test_nhl_stats_rest.py, tests/test_stats_rest_shape_parity.py,
+ADR-035, ADR-037
+
+---
+
 These are not decisions. They give the first fixtures context.
 - Season `20262027` started 2026-10-01.
 - TBL is 0-1-0 after losing 5-1 at NYR, and sits 30th in the league.

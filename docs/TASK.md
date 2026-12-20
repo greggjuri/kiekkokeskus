@@ -3,10 +3,10 @@
 **Spec numbers:** `01`–`11` reserved. **The next free number for a new, unplanned spec is `12`.**
 Bump it whenever an unplanned spec is created (ADR-029).
 
-## Current: Maintenance (stats REST hotfix)
+## Current: Maintenance complete
 
 ### In Progress
-- [ ] `init-11-stats-rest-canonical` — PRP: `prps/prp-11-stats-rest-canonical.md`
+*(none)*
 
 ### Up Next
 *(none)*
@@ -14,6 +14,26 @@ Bump it whenever an unplanned spec is created (ADR-029).
 ---
 
 ## Recently Completed
+
+### init-11-stats-rest-canonical (2026-12-20)
+- [x] Stats REST hotfix after NHL tightened `api.nhle.com/stats/rest` on 2026-12-17.
+      Collector had been down 3 days (`dataDate: 2026-12-15` was stale). One canonical URL
+      builder `nhl.url_stats_rest` now owns param order, alphabetical terms, `<=`/`>=`
+      season range, byte-exact encoding (`%20`, `%5B`, `%7B`, etc.), limit cap 100,
+      quoted `isRookie="1"`, whitelisted per-report sort with `playerId` tiebreaker. Tampa
+      is `franchiseId=31`, not `teamAbbrevs="TBL"`. All 12 reports paginate via
+      `fetch_helpers.paginate_stats_rest` with cross-page dedupe (`StatsRestPageOverlap`).
+      `nhl.fetch` captures the 400 body into `FetchError` (≤200 chars), so the manifest's
+      `error` field now names what the API rejected. Oct-10 fixtures kept as the
+      authoritative builder goldens — no regen; a new `test_stats_rest_shape_parity.py`
+      pairs Oct-10 ↔ Dec-20 fixtures and asserts identical key sets + types per row (one
+      observed drift: `currentTeamName` disappeared from `skater/bios`, is unused by our
+      parsers, allowlisted). Alarm description now hints at the first debug check. Manual
+      invoke on 2026-12-20 wrote `dataDate: 2026-12-19`, `rawCount: 50`, series
+      `gapFilled: 3, points: 80`. Smoke green. **Lost snapshots**: `history/2026-12-16/`,
+      `2026-12-17/`, `2026-12-18/` not backfillable (player-stat endpoints have no dated
+      form). Browser verification on live `/bolts` + `/leijonat` deferred (Chrome
+      extension not available in the execution session). ADR-044 added (PRP-11).
 
 ### init-09-history (2026-10-12)
 - [x] `/bolts` pace card live. New collector phase gap-fills
@@ -214,7 +234,7 @@ Each one is settled in the spec named. When it's settled, record it as an ADR an
 
 ---
 
-*Last updated: 2026-10-12 (init-09 complete; all planned phases done)*
+*Last updated: 2026-12-20 (init-11 stats REST hotfix complete)*
 
 ---
 
