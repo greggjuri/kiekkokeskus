@@ -232,6 +232,10 @@ def parse_standings_row(row: dict[str, Any]) -> dict[str, Any]:
 The PRP keeps the spec's number and slug (ADR-029). Init specs are written in Claude.ai. If one is
 ambiguous, ask; don't invent the missing decision.
 
+**Push at the end of every PRP.** After `docs(nn): complete` lands and the final report is
+written, run `git push origin main` so the only copy of the work isn't the MacBook. Same rule
+for standalone `fix(nn): …` commits once the live verification is done.
+
 ## Debugging Checklist
 
 1. **Lambda logs**: `aws logs tail /aws/lambda/kiekkokeskus-collector --since 1d --profile default`
