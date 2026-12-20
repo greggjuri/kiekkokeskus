@@ -1,15 +1,15 @@
 # Kiekkokeskus - Task Tracker
 
-**Spec numbers:** `01`–`10` reserved. **The next free number for a new, unplanned spec is `11`.**
+**Spec numbers:** `01`–`11` reserved. **The next free number for a new, unplanned spec is `12`.**
 Bump it whenever an unplanned spec is created (ADR-029).
 
-## Current: Phase 4 complete
+## Current: Maintenance (stats REST hotfix)
 
 ### In Progress
-*(none)*
+- [ ] `init-11-stats-rest-canonical` — PRP: `prps/prp-11-stats-rest-canonical.md`
 
 ### Up Next
-*(none; all backlog phases done)*
+*(none)*
 
 ---
 
