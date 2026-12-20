@@ -71,3 +71,8 @@ Real archived NHL payloads live here. **Never hand-write JSON.** Capture with
 | standings__2026-10-07__2026-10-12.json.gz | https://api-web.nhle.com/v1/standings/2026-10-07 | 2026-10-13T00:03:09Z | 200 | - | ADR-042 |
 | standings__2026-10-11__2026-10-12.json.gz | s3://.../raw/2026-10-12/standings__2026-10-11.json.gz (copied) | 2026-10-12T10:00:00Z | 200 | - | ADR-042 |
 | standings__2026-10-10__2026-10-11__no-wildcard2.json.gz | hand variant of standings__2026-10-10__2026-10-11.json.gz | 2026-10-12T19:40:00Z | 200 | East row with wildcardSequence==2 stripped | ADR-015,ADR-042 |
+| stats-rest-400__SEASON__2026-12-20.json.gz | https://api.nhle.com/stats/rest/en/skater/summary?...cayenneExp=...%20seasonId=20262027 (bare, no range) | 2026-12-20T05:00Z | 400 | - | ADR-044 |
+| stats-rest-400__TEAM__2026-12-20.json.gz | ...cayenneExp=...%20teamAbbrevs=%22TBL%22 (should be franchiseId=31) | 2026-12-20T05:00Z | 400 | - | ADR-044 |
+| stats-rest-400__CANONICAL_ORDER__2026-12-20.json.gz | ...cayenneExp=gameTypeId=2%20and%20franchiseId=31%20... (wrong alphabetical order) | 2026-12-20T05:00Z | 400 | - | ADR-044 |
+| stats-rest-400__PAGINATION__2026-12-20.json.gz | ...&limit=200... (over 100 cap) | 2026-12-20T05:00Z | 400 | - | ADR-044 |
+| skater-summary-TBL__20262027__2026-12-20__total-150.json.gz | hand variant of skater-summary-TBL__20262027__2026-10-09.json.gz | 2026-12-20T05:01Z | 200 | total field mutated to 150 | ADR-035 |
