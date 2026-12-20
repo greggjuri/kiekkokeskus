@@ -76,3 +76,15 @@ Real archived NHL payloads live here. **Never hand-write JSON.** Capture with
 | stats-rest-400__CANONICAL_ORDER__2026-12-20.json.gz | ...cayenneExp=gameTypeId=2%20and%20franchiseId=31%20... (wrong alphabetical order) | 2026-12-20T05:00Z | 400 | - | ADR-044 |
 | stats-rest-400__PAGINATION__2026-12-20.json.gz | ...&limit=200... (over 100 cap) | 2026-12-20T05:00Z | 400 | - | ADR-044 |
 | skater-summary-TBL__20262027__2026-12-20__total-150.json.gz | hand variant of skater-summary-TBL__20262027__2026-10-09.json.gz | 2026-12-20T05:01Z | 200 | total field mutated to 150 | ADR-035 |
+| skater-bios-FIN__20262027__p0__2026-12-20.json.gz | url_stats_rest(skater/bios, FIN) via canonical builder | 2026-12-20T05:02Z | 200 | - | ADR-044 |
+| goalie-bios-FIN__20262027__p0__2026-12-20.json.gz | url_stats_rest(goalie/bios, FIN) | 2026-12-20T05:02Z | 200 | - | ADR-044 |
+| skater-summary-TBL__20262027__2026-12-20.json.gz | url_stats_rest(skater/summary, franchiseId=31) | 2026-12-20T05:02Z | 200 | - | ADR-044 |
+| skater-realtime-TBL__20262027__2026-12-20.json.gz | url_stats_rest(skater/realtime, franchiseId=31) | 2026-12-20T05:02Z | 200 | - | ADR-044 |
+| skater-faceoff-TBL__20262027__2026-12-20.json.gz | url_stats_rest(skater/faceoffpercentages, franchiseId=31) | 2026-12-20T05:02Z | 200 | - | ADR-044 |
+| team-summary__20262027__2026-12-20.json.gz | url_stats_rest(team/summary, league-wide) | 2026-12-20T05:02Z | 200 | - | ADR-044 |
+| skater-summary-FIN__20262027__2026-12-20.json.gz | url_stats_rest(skater/summary, nationalityCode=FIN) | 2026-12-20T05:02Z | 200 | - | ADR-044 |
+| skater-realtime-FIN__20262027__2026-12-20.json.gz | url_stats_rest(skater/realtime, nationalityCode=FIN) | 2026-12-20T05:02Z | 200 | - | ADR-044 |
+| skater-faceoff-FIN__20262027__2026-12-20.json.gz | url_stats_rest(skater/faceoffpercentages, nationalityCode=FIN) | 2026-12-20T05:02Z | 200 | - | ADR-044 |
+| goalie-summary-FIN__20262027__2026-12-20.json.gz | url_stats_rest(goalie/summary, nationalityCode=FIN) | 2026-12-20T05:02Z | 200 | - | ADR-044 |
+| skater-rookies-FIN__20262027__2026-12-20.json.gz | url_stats_rest(skater/summary, nationalityCode=FIN, isRookie=1) | 2026-12-20T05:02Z | 200 | - | ADR-044 |
+| goalie-rookies-FIN__20262027__2026-12-20.json.gz | url_stats_rest(goalie/summary, nationalityCode=FIN, isRookie=1) | 2026-12-20T05:02Z | 200 | - | ADR-044 |
